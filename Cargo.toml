@@ -4,6 +4,7 @@ members = [
     "crates/acessolp-core",
     "crates/acessolp-agent",
     "crates/acessolp-client",
+    "crates/acessolp-server",
 ]
 
 [workspace.dependencies]

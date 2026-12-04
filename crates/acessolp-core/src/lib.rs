@@ -2,4 +2,5 @@ pub mod auth;
 pub mod identity;
 pub mod lan;
 pub mod protocol;
+pub mod rendezvous;
 pub mod transport;
