@@ -11,11 +11,11 @@ pub mod win_desktop {
         MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
         MOUSEINPUT, VIRTUAL_KEY,
     };
-    use windows::Win32::UI::WindowsAndMessaging::DESKTOP_SWITCHDESKTOP;
 
     pub fn sync_input_desktop() -> anyhow::Result<()> {
         unsafe {
-            let flags = DESKTOP_ACCESS_FLAGS(DESKTOP_SWITCHDESKTOP.0 | 0x01FF);
+            // 0x0100 = DESKTOP_SWITCHDESKTOP | 0x01FF = GENERIC_ALL
+            let flags = DESKTOP_ACCESS_FLAGS(0x01FF);
             let hdesk: HDESK = OpenInputDesktop(Default::default(), false, flags)?;
             if let Err(e) = SetThreadDesktop(hdesk) {
                 let _ = CloseDesktop(hdesk);

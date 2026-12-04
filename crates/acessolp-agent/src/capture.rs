@@ -1,7 +1,7 @@
 #[cfg(windows)]
 pub mod win_capture {
     use crate::desktop::win_desktop::sync_input_desktop;
-    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
         EnumDisplayMonitors, GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO,
@@ -21,7 +21,6 @@ pub mod win_capture {
         pub height: i32,
     }
 
-    /// Lista todos os monitores conectados ou o monitor virtual (quando headless)
     pub fn list_monitors() -> Vec<MonitorRect> {
         let mut monitors: Vec<MonitorRect> = Vec::new();
         unsafe extern "system" fn callback(
@@ -53,7 +52,6 @@ pub mod win_capture {
         monitors
     }
 
-    /// Captura a tela inteira (todos os monitores) ou um monitor específico em pixels BGRA
     pub fn capture_screen(monitor_index: Option<usize>) -> anyhow::Result<(i32, i32, Vec<u8>)> {
         let _ = sync_input_desktop();
 
@@ -74,11 +72,11 @@ pub mod win_capture {
         };
 
         if width <= 0 || height <= 0 {
-            anyhow::bail!("Nenhuma tela ativa (instale o driver de monitor virtual AcessoLP)");
+            anyhow::bail!("Nenhuma tela ativa");
         }
 
         unsafe {
-            let hdc_screen = GetDC(None);
+            let hdc_screen = GetDC(HWND::default());
             let hdc_mem = CreateCompatibleDC(hdc_screen);
             let hbm = CreateCompatibleBitmap(hdc_screen, width, height);
             let old_obj = SelectObject(hdc_mem, hbm);
@@ -89,7 +87,7 @@ pub mod win_capture {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: width,
-                    biHeight: -height, // Top-down
+                    biHeight: -height,
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB.0,
@@ -112,7 +110,7 @@ pub mod win_capture {
             SelectObject(hdc_mem, old_obj);
             let _ = DeleteObject(hbm);
             let _ = DeleteDC(hdc_mem);
-            ReleaseDC(None, hdc_screen);
+            ReleaseDC(HWND::default(), hdc_screen);
 
             Ok((width, height, buffer))
         }
