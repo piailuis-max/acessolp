@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -105,6 +105,8 @@ class AcessoLpBridge {
     }
     final fn = _lib!.lookupFunction<_StartHostNative, _StartHostDart>('acessolp_start_host_json');
     final freeFn = _lib!.lookupFunction<_FreeStrNative, _FreeStrDart>('acessolp_free_string');
+  late final _lastErrorPtr = _lib.lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>('acessolp_last_error');
+  String getLastError() { final p = _lastErrorPtr(); final s = p.toDartString(); _freeStr(p); return s; }
     final hostPtr = hostname.toNativeUtf8();
     final dirPtr = _resolveStorageDir().toNativeUtf8();
     final resPtr = fn(hostPtr, dirPtr);
@@ -130,6 +132,8 @@ class AcessoLpBridge {
     if (_lib == null) return '------';
     final fn = _lib!.lookupFunction<_UpdatePassNative, _UpdatePassDart>('acessolp_update_passwords');
     final freeFn = _lib!.lookupFunction<_FreeStrNative, _FreeStrDart>('acessolp_free_string');
+  late final _lastErrorPtr = _lib.lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>('acessolp_last_error');
+  String getLastError() { final p = _lastErrorPtr(); final s = p.toDartString(); _freeStr(p); return s; }
     final fixedPtr = fixedEasyPassword.toNativeUtf8();
     final resPtr = fn(fixedPtr, easyEnabled ? 1 : 0, renewTemp ? 1 : 0);
     final newTemp = resPtr.toDartString();
@@ -142,6 +146,8 @@ class AcessoLpBridge {
     if (_lib == null) return [];
     final scanFn = _lib!.lookupFunction<_ScanLanNative, _ScanLanDart>('acessolp_scan_lan_json');
     final freeFn = _lib!.lookupFunction<_FreeStrNative, _FreeStrDart>('acessolp_free_string');
+  late final _lastErrorPtr = _lib.lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>('acessolp_last_error');
+  String getLastError() { final p = _lastErrorPtr(); final s = p.toDartString(); _freeStr(p); return s; }
 
     final ptr = scanFn();
     final jsonStr = ptr.toDartString();
@@ -197,3 +203,4 @@ class AcessoLpBridge {
     return "AcessoLP_Captura_$now.png";
   }
 }
+

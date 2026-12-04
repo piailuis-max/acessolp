@@ -1,7 +1,7 @@
 ﻿use crate::identity::DeviceIdentity;
 use crate::lan::LanDiscovery;
 use crate::protocol::ControlCommand;
-use crate::transport::{connect_to_peer, run_host_listener};
+use crate::transport::{connect_to_peer, run_host_listener, LAST_NET_ERROR};
 use once_cell::sync::Lazy;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -256,4 +256,10 @@ pub extern "C" fn acessolp_free_string(s: *mut c_char) {
     if !s.is_null() {
         unsafe { drop(CString::from_raw(s)); }
     }
+}
+
+#[no_mangle]
+pub extern "C" fn acessolp_last_error() -> *mut c_char {
+    let err = LAST_NET_ERROR.lock().unwrap().clone();
+    CString::new(err).unwrap().into_raw()
 }
