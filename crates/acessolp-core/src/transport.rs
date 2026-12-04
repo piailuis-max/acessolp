@@ -1,5 +1,6 @@
 use crate::auth::{start_client_pake, start_host_pake, AuthRequest, AuthResponse};
 use quinn::{ClientConfig, Endpoint, ServerConfig};
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -13,32 +14,51 @@ pub fn make_server_config() -> anyhow::Result<ServerConfig> {
     Ok(server_config)
 }
 
-pub async fn run_host_listener(bind_addr: SocketAddr, host_password: String) -> anyhow::Result<()> {
+pub async fn run_host_listener<F, Fut>(
+    bind_addr: SocketAddr,
+    host_password: String,
+    on_session: F,
+) -> anyhow::Result<()>
+where
+    F: Fn(quinn::Connection) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+{
     let endpoint = Endpoint::server(make_server_config()?, bind_addr)?;
+    let on_session = Arc::new(on_session);
     tracing::info!("AcessoLP Host escutando em {}", endpoint.local_addr()?);
+
     while let Some(incoming) = endpoint.accept().await {
         let pass = host_password.clone();
+        let handler = on_session.clone();
         tokio::spawn(async move {
             if let Ok(conn) = incoming.await {
-                let _ = handle_session(conn, &pass).await;
+                if authenticate_peer(&conn, &pass).await.is_ok() {
+                    let _ = handler(conn).await;
+                }
             }
         });
     }
     Ok(())
 }
 
-async fn handle_session(conn: quinn::Connection, host_password: &str) -> anyhow::Result<()> {
+async fn authenticate_peer(conn: &quinn::Connection, host_password: &str) -> anyhow::Result<()> {
     let (mut send, mut recv) = conn.accept_bi().await?;
     let req: AuthRequest = bincode::deserialize(&recv.read_to_end(4096).await?)?;
-    if let AuthRequest::PasswordPake { client_id, pake_msg } = req {
-        let (state, host_msg) = start_host_pake(host_password);
-        let key = state.finish(&pake_msg).map_err(|_| anyhow::anyhow!("Erro SPAKE2"))?;
-        let resp = AuthResponse::PakeChallenge { pake_msg: host_msg, key_confirmation: key[..16].to_vec() };
-        send.write_all(&bincode::serialize(&resp)?).await?;
-        send.finish()?;
-        tracing::info!("Cliente {} autenticado!", client_id);
+    match req {
+        AuthRequest::PasswordPake { client_id, pake_msg } => {
+            let (state, host_msg) = start_host_pake(host_password);
+            let key = state.finish(&pake_msg).map_err(|_| anyhow::anyhow!("Erro SPAKE2"))?;
+            let resp = AuthResponse::PakeChallenge {
+                pake_msg: host_msg,
+                key_confirmation: key[..16].to_vec(),
+            };
+            send.write_all(&bincode::serialize(&resp)?).await?;
+            send.finish()?;
+            tracing::info!("Cliente {} autenticado!", client_id);
+            Ok(())
+        }
+        _ => anyhow::bail!("Método não suportado"),
     }
-    Ok(())
 }
 
 pub async fn connect_to_peer(peer_addr: SocketAddr, password: &str) -> anyhow::Result<quinn::Connection> {
@@ -61,7 +81,9 @@ pub async fn connect_to_peer(peer_addr: SocketAddr, password: &str) -> anyhow::R
     let resp: AuthResponse = bincode::deserialize(&recv.read_to_end(4096).await?)?;
     if let AuthResponse::PakeChallenge { pake_msg, key_confirmation } = resp {
         let key = state.finish(&pake_msg).map_err(|_| anyhow::anyhow!("Erro SPAKE2"))?;
-        if key[..16] != key_confirmation[..] { anyhow::bail!("Senha inválida!"); }
+        if key[..16] != key_confirmation[..] {
+            anyhow::bail!("Senha inválida!");
+        }
     }
     Ok(conn)
 }
