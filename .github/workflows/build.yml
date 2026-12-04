@@ -1,4 +1,4 @@
-name: Build AcessoLP (Windows & Android)
+﻿name: Build AcessoLP (Windows & Android)
 
 on:
   push:
@@ -10,7 +10,7 @@ env:
 
 jobs:
   build-windows:
-    name: Windows (Agent, Server, Core DLL & App)
+    name: Windows (Instalador Setup.exe & Portable)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,6 +35,14 @@ jobs:
           Copy-Item target/release/acessolp-server.exe dist-win/
           Copy-Item target/release/acessolp_core.dll dist-win/
           Copy-Item -Recurse app/build/windows/x64/runner/Release/* dist-win/
+      - name: Compilar Instalador Windows (Inno Setup)
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\acessolp.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: acessolp-windows-installer
+          path: dist-installer/AcessoLP-Setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: acessolp-windows-x64
@@ -60,7 +68,6 @@ jobs:
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export ANDROID_NDK_HOME=$(ls -d $ANDROID_HOME/ndk/* | tail -n 1)
-          echo "Usando NDK: $ANDROID_NDK_HOME"
           cd app
           flutter create --platforms=android .
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
