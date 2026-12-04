@@ -68,6 +68,8 @@ typedef _ConnectNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>);
 typedef _ConnectDart = int Function(Pointer<Utf8>, Pointer<Utf8>);
 typedef _SendCmdNative = Int32 Function(Pointer<Utf8>);
 typedef _SendCmdDart = int Function(Pointer<Utf8>);
+typedef _LastErrorNative = Pointer<Utf8> Function();
+typedef _LastErrorDart = Pointer<Utf8> Function();
 typedef _FreeStrNative = Void Function(Pointer<Utf8>);
 typedef _FreeStrDart = void Function(Pointer<Utf8>);
 
@@ -87,7 +89,6 @@ class AcessoLpBridge {
     }
   }
 
-  /// Pasta persistente do aplicativo no Android (/data/data/...) ou Windows (%APPDATA%)
   String _resolveStorageDir() {
     if (Platform.isAndroid) {
       return '/data/user/0/com.example.acessolp_app/files';
@@ -99,14 +100,22 @@ class AcessoLpBridge {
     return Directory.systemTemp.path;
   }
 
+  String getLastError() {
+    if (_lib == null) return 'Biblioteca nativa nao carregada';
+    final errFn = _lib!.lookupFunction<_LastErrorNative, _LastErrorDart>('acessolp_last_error');
+    final freeFn = _lib!.lookupFunction<_FreeStrNative, _FreeStrDart>('acessolp_free_string');
+    final p = errFn();
+    final msg = p.toDartString();
+    freeFn(p);
+    return msg;
+  }
+
   HostSessionInfo startHost(String hostname) {
     if (_lib == null) {
       return HostSessionInfo(id: 'OFFLINE-00', tempPassword: '------', port: 45890);
     }
     final fn = _lib!.lookupFunction<_StartHostNative, _StartHostDart>('acessolp_start_host_json');
     final freeFn = _lib!.lookupFunction<_FreeStrNative, _FreeStrDart>('acessolp_free_string');
-  late final _lastErrorPtr = _lib.lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>('acessolp_last_error');
-  String getLastError() { final p = _lastErrorPtr(); final s = p.toDartString(); _freeStr(p); return s; }
     final hostPtr = hostname.toNativeUtf8();
     final dirPtr = _resolveStorageDir().toNativeUtf8();
     final resPtr = fn(hostPtr, dirPtr);
@@ -132,8 +141,6 @@ class AcessoLpBridge {
     if (_lib == null) return '------';
     final fn = _lib!.lookupFunction<_UpdatePassNative, _UpdatePassDart>('acessolp_update_passwords');
     final freeFn = _lib!.lookupFunction<_FreeStrNative, _FreeStrDart>('acessolp_free_string');
-  late final _lastErrorPtr = _lib.lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>('acessolp_last_error');
-  String getLastError() { final p = _lastErrorPtr(); final s = p.toDartString(); _freeStr(p); return s; }
     final fixedPtr = fixedEasyPassword.toNativeUtf8();
     final resPtr = fn(fixedPtr, easyEnabled ? 1 : 0, renewTemp ? 1 : 0);
     final newTemp = resPtr.toDartString();
@@ -146,8 +153,6 @@ class AcessoLpBridge {
     if (_lib == null) return [];
     final scanFn = _lib!.lookupFunction<_ScanLanNative, _ScanLanDart>('acessolp_scan_lan_json');
     final freeFn = _lib!.lookupFunction<_FreeStrNative, _FreeStrDart>('acessolp_free_string');
-  late final _lastErrorPtr = _lib.lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>('acessolp_last_error');
-  String getLastError() { final p = _lastErrorPtr(); final s = p.toDartString(); _freeStr(p); return s; }
 
     final ptr = scanFn();
     final jsonStr = ptr.toDartString();
@@ -203,4 +208,3 @@ class AcessoLpBridge {
     return "AcessoLP_Captura_$now.png";
   }
 }
-
