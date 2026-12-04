@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod ffi;
 pub mod identity;
 pub mod lan;
 pub mod protocol;

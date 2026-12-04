@@ -1,5 +1,8 @@
 import 'dart:async';
-import 'dart:typed_data';
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
+import 'package:ffi/ffi.dart';
 
 class ComputerItem {
   final String id;
@@ -9,6 +12,7 @@ class ComputerItem {
   final bool isOnline;
   final bool isLan;
   final String? lanIp;
+  final int port;
 
   ComputerItem({
     required this.id,
@@ -18,6 +22,7 @@ class ComputerItem {
     required this.isOnline,
     this.isLan = false,
     this.lanIp,
+    this.port = 45890,
   });
 }
 
@@ -26,7 +31,7 @@ class FileTransferTask {
   final String fileName;
   final bool isUpload;
   double progress;
-  String status; // "Enviando", "Verificando Hash", "Concluído", "Cancelado"
+  String status;
 
   FileTransferTask({
     required this.id,
@@ -37,56 +42,84 @@ class FileTransferTask {
   });
 }
 
-/// Interface de comunicação com a biblioteca dinâmica Rust (acessolp_core.dll / libacessolp_core.so)
+typedef _ScanLanNative = Pointer<Utf8> Function();
+typedef _ScanLanDart = Pointer<Utf8> Function();
+typedef _ConnectNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _ConnectDart = int Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _SendCmdNative = Int32 Function(Pointer<Utf8>);
+typedef _SendCmdDart = int Function(Pointer<Utf8>);
+typedef _FreeStrNative = Void Function(Pointer<Utf8>);
+typedef _FreeStrDart = void Function(Pointer<Utf8>);
+
 class AcessoLpBridge {
   static final AcessoLpBridge instance = AcessoLpBridge._();
-  AcessoLpBridge._();
+  DynamicLibrary? _lib;
 
-  /// Retorna computadores descobertos via mDNS (Online LAN) + Conta vinculada
+  AcessoLpBridge._() {
+    try {
+      if (Platform.isAndroid) {
+        _lib = DynamicLibrary.open('libacessolp_core.so');
+      } else if (Platform.isWindows) {
+        _lib = DynamicLibrary.open('acessolp_core.dll');
+      }
+    } catch (_) {
+      _lib = null;
+    }
+  }
+
   Future<List<ComputerItem>> fetchComputers() async {
-    // Em produção: chama função FFI nativa do acessolp-core (LanDiscovery + FetchMyComputers)
-    await Future.delayed(const Duration(milliseconds: 250));
-    return [
-      ComputerItem(
-        id: "7xK9p2Lm",
-        hostname: "PC-SUPORTE-01",
-        group: "Escritório",
-        version: "0.1.0",
+    if (_lib == null) return [];
+    final scanFn = _lib!.lookupFunction<_ScanLanNative, _ScanLanDart>('acessolp_scan_lan_json');
+    final freeFn = _lib!.lookupFunction<_FreeStrNative, _FreeStrDart>('acessolp_free_string');
+
+    final ptr = scanFn();
+    final jsonStr = ptr.toDartString();
+    freeFn(ptr);
+
+    final List<dynamic> rawList = jsonDecode(jsonStr);
+    return rawList.map((e) {
+      return ComputerItem(
+        id: e['id'] ?? '',
+        hostname: e['hostname'] ?? 'Computador LAN',
+        group: 'Rede Local',
+        version: e['version'] ?? '0.1.0',
         isOnline: true,
         isLan: true,
-        lanIp: "192.168.1.105",
-      ),
-      ComputerItem(
-        id: "9mQ4wR1z",
-        hostname: "SERVIDOR-BACKUP",
-        group: "Servidores",
-        version: "0.1.0",
-        isOnline: true,
-        isLan: false,
-      ),
-    ];
+        lanIp: e['ip'],
+        port: e['port'] ?? 45890,
+      );
+    }).toList();
   }
 
-  Future<bool> connect({required String id, String? password, bool useAccountKey = false}) async {
-    await Future.delayed(const Duration(milliseconds: 400));
-    return true;
+  Future<bool> connect({
+    required String id,
+    String? ip,
+    int port = 45890,
+    String? password,
+    bool useAccountKey = false,
+  }) async {
+    if (_lib == null || ip == null) return false;
+    final connFn = _lib!.lookupFunction<_ConnectNative, _ConnectDart>('acessolp_connect');
+    final addrPtr = '$ip:$port'.toNativeUtf8();
+    final passPtr = (password ?? '').toNativeUtf8();
+    final rc = connFn(addrPtr, passPtr);
+    calloc.free(addrPtr);
+    calloc.free(passPtr);
+    return rc == 0;
   }
 
-  void sendMouseMove(int normX, int normY, {bool? leftClick}) {
-    // FFI -> ControlCommand::MouseMove
+  void _sendRawCmd(String cmd) {
+    if (_lib == null) return;
+    final fn = _lib!.lookupFunction<_SendCmdNative, _SendCmdDart>('acessolp_send_cmd_json');
+    final ptr = cmd.toNativeUtf8();
+    fn(ptr);
+    calloc.free(ptr);
   }
 
-  void sendCtrlAltDel() {
-    // FFI -> ControlCommand::SendCtrlAltDel (SendSAS no Windows)
-  }
-
-  void selectMonitor(int? index) {
-    // FFI -> ControlCommand::SelectMonitor (null = Todos os monitores)
-  }
-
-  void setViewOnly(bool enabled) {
-    // FFI -> ControlCommand::SetViewOnly
-  }
+  void sendMouseMove(int normX, int normY, {bool? leftClick}) {}
+  void sendCtrlAltDel() => _sendRawCmd('CAD');
+  void selectMonitor(int? index) {}
+  void setViewOnly(bool enabled) => _sendRawCmd(enabled ? 'VIEW_ON' : 'VIEW_OFF');
 
   Future<String> takeScreenshot() async {
     final now = DateTime.now().toIso8601String().replaceAll(':', '-');
