@@ -1,5 +1,7 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import '../bridge/acessolp_bridge.dart';
+import 'receive_access_screen.dart';
 import 'remote_session_screen.dart';
 
 class ComputersScreen extends StatefulWidget {
@@ -14,10 +16,13 @@ class _ComputersScreenState extends State<ComputersScreen> {
   final _passController = TextEditingController();
   List<ComputerItem> _computers = [];
   bool _loading = true;
+  int _selectedMenuIndex = 0;
+  late HostSessionInfo _hostInfo;
 
   @override
   void initState() {
     super.initState();
+    _hostInfo = AcessoLpBridge.instance.startHost(Platform.localHostname);
     _loadComputers();
   }
 
@@ -33,6 +38,8 @@ class _ComputersScreenState extends State<ComputersScreen> {
   Future<void> _openSession(ComputerItem target, {String? password}) async {
     final ok = await AcessoLpBridge.instance.connect(
       id: target.id,
+      ip: target.lanIp,
+      port: target.port,
       password: password,
       useAccountKey: password == null,
     );
@@ -43,6 +50,10 @@ class _ComputersScreenState extends State<ComputersScreen> {
           builder: (_) => RemoteSessionScreen(computer: target),
         ),
       );
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Não foi possível conectar. Verifique o ID/IP e a senha.')),
+      );
     }
   }
 
@@ -52,139 +63,200 @@ class _ComputersScreenState extends State<ComputersScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Row(
-          children: [
-            Icon(Icons.shield_outlined, color: Color(0xFF00B4D8)),
-            SizedBox(width: 10),
-            Text('AcessoLP', style: TextStyle(fontWeight: FontWeight.bold)),
-          ],
+        title: Text(
+          _selectedMenuIndex == 0 ? 'Conectar Remoto' : 'Receber acesso remoto',
+          style: const TextStyle(fontWeight: FontWeight.bold),
         ),
         actions: [
-          IconButton(
-            tooltip: 'Atualizar lista',
-            onPressed: _loadComputers,
-            icon: const Icon(Icons.refresh),
-          ),
+          if (_selectedMenuIndex == 0)
+            IconButton(
+              tooltip: 'Atualizar rede',
+              onPressed: _loadComputers,
+              icon: const Icon(Icons.refresh),
+            ),
         ],
       ),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Card de Acesso Fácil (ID + Senha sem tráfego de senha na rede)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+      drawer: Drawer(
+        child: SafeArea(
+          child: Column(
+            children: [
+              DrawerHeader(
+                decoration: const BoxDecoration(color: Color(0xFF12161F)),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.end,
                   children: [
-                    SizedBox(
-                      width: 200,
-                      child: TextField(
-                        controller: _idController,
-                        decoration: const InputDecoration(
-                          labelText: 'ID do Computador',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
+                    const Row(
+                      children: [
+                        Icon(Icons.shield_outlined, color: Color(0xFF00B4D8), size: 30),
+                        SizedBox(width: 10),
+                        Text('AcessoLP', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+                      ],
                     ),
-                    SizedBox(
-                      width: 200,
-                      child: TextField(
-                        controller: _passController,
-                        obscureText: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Senha de Acesso',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    FilledButton.icon(
-                      onPressed: () {
-                        if (_idController.text.isEmpty) return;
-                        _openSession(
-                          ComputerItem(
-                            id: _idController.text.trim(),
-                            hostname: 'Acesso Direto (${_idController.text.trim()})',
-                            group: 'Avulso',
-                            version: '0.1.0',
-                            isOnline: true,
-                          ),
-                          password: _passController.text,
-                        );
-                      },
-                      icon: const Icon(Icons.login),
-                      label: const Text('Conectar'),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Seu ID: ${_hostInfo.id}',
+                      style: const TextStyle(color: Colors.greenAccent, fontSize: 13),
                     ),
                   ],
                 ),
               ),
-            ),
-            const SizedBox(height: 18),
-            const Text(
-              'Meus Computadores',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 8),
-            Expanded(
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : ListView.builder(
-                      itemCount: groups.length,
-                      itemBuilder: (context, gIdx) {
-                        final groupName = groups[gIdx];
-                        final items = _computers.where((c) => c.group == groupName).toList();
-                        return ExpansionTile(
-                          initiallyExpanded: true,
-                          title: Text('$groupName (${items.length})'),
-                          children: items.map((pc) {
-                            return Card(
-                              margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              child: InkWell(
-                                onDoubleTap: () => _openSession(pc),
-                                onTap: () => _openSession(pc),
-                                child: ListTile(
-                                  leading: Icon(
-                                    Icons.desktop_windows,
-                                    color: pc.isOnline ? Colors.greenAccent : Colors.grey,
-                                  ),
-                                  title: Row(
-                                    children: [
-                                      Text(pc.hostname, style: const TextStyle(fontWeight: FontWeight.bold)),
-                                      const SizedBox(width: 8),
-                                      if (pc.isLan)
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                          decoration: BoxDecoration(
-                                            color: Colors.green.withOpacity(0.2),
-                                            borderRadius: BorderRadius.circular(12),
-                                            border: Border.all(color: Colors.greenAccent),
-                                          ),
-                                          child: const Text(
-                                            'Online (LAN)',
-                                            style: TextStyle(fontSize: 11, color: Colors.greenAccent),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                  subtitle: Text('ID: ${pc.id}  •  v${pc.version}'),
-                                  trailing: const Icon(Icons.chevron_right),
-                                ),
-                              ),
-                            );
-                          }).toList(),
-                        );
-                      },
-                    ),
-            ),
-          ],
+              ListTile(
+                leading: const Icon(Icons.cast_connected),
+                title: const Text('Conectar Remoto'),
+                selected: _selectedMenuIndex == 0,
+                selectedTileColor: const Color(0xFF00B4D8).withOpacity(0.15),
+                onTap: () {
+                  setState(() => _selectedMenuIndex = 0);
+                  Navigator.pop(context);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.screen_share),
+                title: const Text('Receber acesso remoto'),
+                selected: _selectedMenuIndex == 1,
+                selectedTileColor: const Color(0xFF00B4D8).withOpacity(0.15),
+                onTap: () {
+                  setState(() => _selectedMenuIndex = 1);
+                  Navigator.pop(context);
+                },
+              ),
+            ],
+          ),
         ),
       ),
+      body: _selectedMenuIndex == 1
+          ? ReceiveAccessScreen(hostInfo: _hostInfo)
+          : Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Wrap(
+                        spacing: 12,
+                        runSpacing: 12,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: 220,
+                            child: TextField(
+                              controller: _idController,
+                              decoration: const InputDecoration(
+                                labelText: 'ID ou IP do Dispositivo',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          SizedBox(
+                            width: 200,
+                            child: TextField(
+                              controller: _passController,
+                              obscureText: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Senha de Acesso',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          FilledButton.icon(
+                            onPressed: () {
+                              final targetInput = _idController.text.trim();
+                              if (targetInput.isEmpty) return;
+                              _openSession(
+                                ComputerItem(
+                                  id: targetInput,
+                                  hostname: 'Acesso ($targetInput)',
+                                  group: 'Avulso',
+                                  version: '0.1.0',
+                                  isOnline: true,
+                                  lanIp: targetInput,
+                                ),
+                                password: _passController.text,
+                              );
+                            },
+                            icon: const Icon(Icons.login),
+                            label: const Text('Conectar'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  const Text(
+                    'Meus Computadores',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: _loading
+                        ? const Center(child: CircularProgressIndicator())
+                        : _computers.isEmpty
+                            ? const Center(
+                                child: Text(
+                                  'Nenhum dispositivo encontrado na rede local.\nAbra o menu lateral (≡) para ver seu ID e receber acesso.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(color: Colors.grey),
+                                ),
+                              )
+                            : ListView.builder(
+                                itemCount: groups.length,
+                                itemBuilder: (context, gIdx) {
+                                  final groupName = groups[gIdx];
+                                  final items = _computers.where((c) => c.group == groupName).toList();
+                                  return ExpansionTile(
+                                    initiallyExpanded: true,
+                                    title: Text('$groupName (${items.length})'),
+                                    children: items.map((pc) {
+                                      return Card(
+                                        margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                        child: ListTile(
+                                          onTap: () => _openSession(pc, password: _passController.text),
+                                          leading: Icon(
+                                            Icons.desktop_windows,
+                                            color: pc.isOnline ? Colors.greenAccent : Colors.grey,
+                                          ),
+                                          title: Row(
+                                            children: [
+                                              Flexible(
+                                                child: Text(
+                                                  pc.hostname,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: const TextStyle(fontWeight: FontWeight.bold),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              if (pc.isLan)
+                                                Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                                  decoration: BoxDecoration(
+                                                    color: Colors.green.withOpacity(0.2),
+                                                    borderRadius: BorderRadius.circular(12),
+                                                    border: Border.all(color: Colors.greenAccent),
+                                                  ),
+                                                  child: const Text(
+                                                    'Online (LAN)',
+                                                    style: TextStyle(fontSize: 11, color: Colors.greenAccent),
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                          subtitle: Text('ID: ${pc.id}  •  IP: ${pc.lanIp ?? "-"}'),
+                                          trailing: const Icon(Icons.chevron_right),
+                                        ),
+                                      );
+                                    }).toList(),
+                                  );
+                                },
+                              ),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 }

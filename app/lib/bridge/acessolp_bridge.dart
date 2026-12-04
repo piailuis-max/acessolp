@@ -4,6 +4,18 @@ import 'dart:ffi';
 import 'dart:io';
 import 'package:ffi/ffi.dart';
 
+class HostSessionInfo {
+  final String id;
+  final String tempPassword;
+  final int port;
+
+  HostSessionInfo({
+    required this.id,
+    required this.tempPassword,
+    required this.port,
+  });
+}
+
 class ComputerItem {
   final String id;
   final String hostname;
@@ -42,6 +54,10 @@ class FileTransferTask {
   });
 }
 
+typedef _StartHostNative = Pointer<Utf8> Function(Pointer<Utf8>);
+typedef _StartHostDart = Pointer<Utf8> Function(Pointer<Utf8>);
+typedef _UpdatePassNative = Pointer<Utf8> Function(Pointer<Utf8>, Int32);
+typedef _UpdatePassDart = Pointer<Utf8> Function(Pointer<Utf8>, int);
 typedef _ScanLanNative = Pointer<Utf8> Function();
 typedef _ScanLanDart = Pointer<Utf8> Function();
 typedef _ConnectNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>);
@@ -65,6 +81,37 @@ class AcessoLpBridge {
     } catch (_) {
       _lib = null;
     }
+  }
+
+  HostSessionInfo startHost(String hostname) {
+    if (_lib == null) {
+      return HostSessionInfo(id: 'OFFLINE-00', tempPassword: '------', port: 45890);
+    }
+    final fn = _lib!.lookupFunction<_StartHostNative, _StartHostDart>('acessolp_start_host_json');
+    final freeFn = _lib!.lookupFunction<_FreeStrNative, _FreeStrDart>('acessolp_free_string');
+    final hostPtr = hostname.toNativeUtf8();
+    final resPtr = fn(hostPtr);
+    final jsonMap = jsonDecode(resPtr.toDartString()) as Map<String, dynamic>;
+    calloc.free(hostPtr);
+    freeFn(resPtr);
+
+    return HostSessionInfo(
+      id: jsonMap['id'] ?? '',
+      tempPassword: jsonMap['temp_password'] ?? '',
+      port: jsonMap['port'] ?? 45890,
+    );
+  }
+
+  String updateHostPasswords({String? fixedEasyPassword, bool renewTemp = false}) {
+    if (_lib == null) return '------';
+    final fn = _lib!.lookupFunction<_UpdatePassNative, _UpdatePassDart>('acessolp_update_passwords');
+    final freeFn = _lib!.lookupFunction<_FreeStrNative, _FreeStrDart>('acessolp_free_string');
+    final fixedPtr = (fixedEasyPassword ?? '').toNativeUtf8();
+    final resPtr = fn(fixedPtr, renewTemp ? 1 : 0);
+    final newTemp = resPtr.toDartString();
+    calloc.free(fixedPtr);
+    freeFn(resPtr);
+    return newTemp;
   }
 
   Future<List<ComputerItem>> fetchComputers() async {

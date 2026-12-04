@@ -1,18 +1,85 @@
+use crate::identity::DeviceIdentity;
 use crate::lan::LanDiscovery;
 use crate::protocol::ControlCommand;
-use crate::transport::connect_to_peer;
+use crate::transport::{connect_to_peer, run_host_listener};
 use once_cell::sync::Lazy;
+use rand::Rng;
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
 use std::os::raw::c_char;
-use std::sync::Mutex;
+use std::sync::{atomic::{AtomicBool, Ordering}, Mutex};
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Runtime;
 
 static RT: Lazy<Runtime> = Lazy::new(|| Runtime::new().expect("Falha ao criar runtime Tokio"));
 static ACTIVE_CTRL_STREAM: Lazy<Mutex<Option<quinn::SendStream>>> = Lazy::new(|| Mutex::new(None));
+static HOST_RUNNING: AtomicBool = AtomicBool::new(false);
+static CURRENT_TEMP_PASS: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::new()));
+static FIXED_EASY_PASS: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
 
-/// Descobre computadores Online (LAN) por 1.5s e retorna JSON para o Flutter
+fn generate_random_pass() -> String {
+    const CHARSET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut rng = rand::thread_rng();
+    (0..6)
+        .map(|_| CHARSET[rng.gen_range(0..CHARSET.len())] as char)
+        .collect()
+}
+
+#[no_mangle]
+pub extern "C" fn acessolp_start_host_json(hostname_ptr: *const c_char) -> *mut c_char {
+    let hostname = if hostname_ptr.is_null() {
+        "DISPOSITIVO-LP".to_string()
+    } else {
+        unsafe { CStr::from_ptr(hostname_ptr).to_string_lossy().into_owned() }
+    };
+
+    let identity = DeviceIdentity::generate();
+    let device_id = identity.device_id.clone();
+    let temp_pass = generate_random_pass();
+    *CURRENT_TEMP_PASS.lock().unwrap() = temp_pass.clone();
+    let port: u16 = 45890;
+
+    if !HOST_RUNNING.swap(true, Ordering::SeqCst) {
+        let adv_id = device_id.clone();
+        let adv_host = hostname.clone();
+        RT.spawn(async move {
+            if let Ok(lan) = LanDiscovery::new() {
+                let _ = lan.advertise(&adv_id, &adv_host, port, "0.1.0");
+            }
+            let active_pass = CURRENT_TEMP_PASS.lock().unwrap().clone();
+            let _ = run_host_listener(
+                format!("0.0.0.0:{}", port).parse().unwrap(),
+                active_pass,
+                |_conn| async move { Ok(()) },
+            )
+            .await;
+            HOST_RUNNING.store(false, Ordering::SeqCst);
+        });
+    }
+
+    let json = serde_json::json!({
+        "id": device_id,
+        "temp_password": temp_pass,
+        "port": port,
+    })
+    .to_string();
+
+    CString::new(json).unwrap().into_raw()
+}
+
+#[no_mangle]
+pub extern "C" fn acessolp_update_passwords(fixed_pass_ptr: *const c_char, renew_temp: i32) -> *mut c_char {
+    if renew_temp != 0 {
+        *CURRENT_TEMP_PASS.lock().unwrap() = generate_random_pass();
+    }
+    if !fixed_pass_ptr.is_null() {
+        let fixed = unsafe { CStr::from_ptr(fixed_pass_ptr).to_string_lossy().into_owned() };
+        *FIXED_EASY_PASS.lock().unwrap() = if fixed.trim().is_empty() { None } else { Some(fixed) };
+    }
+    let temp = CURRENT_TEMP_PASS.lock().unwrap().clone();
+    CString::new(temp).unwrap().into_raw()
+}
+
 #[no_mangle]
 pub extern "C" fn acessolp_scan_lan_json() -> *mut c_char {
     let json = RT.block_on(async {
@@ -34,7 +101,6 @@ pub extern "C" fn acessolp_scan_lan_json() -> *mut c_char {
     CString::new(json).unwrap().into_raw()
 }
 
-/// Conecta via QUIC + SPAKE2 (senha nunca trafega) e abre canal de controle
 #[no_mangle]
 pub extern "C" fn acessolp_connect(addr_ptr: *const c_char, pass_ptr: *const c_char) -> i32 {
     if addr_ptr.is_null() || pass_ptr.is_null() { return -1; }
@@ -52,7 +118,6 @@ pub extern "C" fn acessolp_connect(addr_ptr: *const c_char, pass_ptr: *const c_c
     if res.is_ok() { 0 } else { -3 }
 }
 
-/// Envia comando de controle (mouse, Ctrl+Alt+Del, monitor, view_only)
 #[no_mangle]
 pub extern "C" fn acessolp_send_cmd_json(cmd_json_ptr: *const c_char) -> i32 {
     if cmd_json_ptr.is_null() { return -1; }
