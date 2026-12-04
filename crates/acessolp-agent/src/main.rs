@@ -1,5 +1,6 @@
 mod capture;
 mod desktop;
+mod features;
 mod session;
 
 use acessolp_core::{identity::DeviceIdentity, lan::LanDiscovery, transport::run_host_listener};
