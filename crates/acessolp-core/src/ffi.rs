@@ -20,6 +20,7 @@ use tokio::runtime::Runtime;
 
 static RT: Lazy<Runtime> = Lazy::new(|| Runtime::new().expect("Falha ao criar runtime Tokio"));
 static ACTIVE_CTRL_STREAM: Lazy<Mutex<Option<quinn::SendStream>>> = Lazy::new(|| Mutex::new(None));
+static ACTIVE_CLIENT_SESSION: Lazy<Mutex<Option<(quinn::Endpoint, quinn::Connection)>>> = Lazy::new(|| Mutex::new(None));
 static LATEST_FRAME_BMP: Lazy<Mutex<Option<Vec<u8>>>> = Lazy::new(|| Mutex::new(None));
 static HOST_RUNNING: AtomicBool = AtomicBool::new(false);
 static CONFIG_DIR: Lazy<Mutex<Option<PathBuf>>> = Lazy::new(|| Mutex::new(None));
@@ -236,7 +237,8 @@ pub extern "C" fn acessolp_connect(target_ptr: *const c_char, pass_ptr: *const c
     *LATEST_FRAME_BMP.lock().unwrap() = None;
 
     let res = RT.block_on(async move {
-        let conn = connect_to_peer(addr, &pass_str).await?;
+        let (endpoint, conn) = connect_to_peer(addr, &pass_str).await?;
+        *ACTIVE_CLIENT_SESSION.lock().unwrap() = Some((endpoint, conn.clone()));
         let (send, _recv) = conn.open_bi().await?;
         *ACTIVE_CTRL_STREAM.lock().unwrap() = Some(send);
 

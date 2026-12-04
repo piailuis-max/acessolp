@@ -16,6 +16,9 @@ class _RemoteSessionScreenState extends State<RemoteSessionScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   Timer? _frameTimer;
   Uint8List? _currentFrame;
+  int _frameW = 1280;
+  int _frameH = 720;
+  Offset? _localCursorPos;
   bool _showTopBar = true;
   bool _viewOnly = false;
   bool _isRecording = false;
@@ -27,6 +30,16 @@ class _RemoteSessionScreenState extends State<RemoteSessionScreen> {
     _frameTimer = Timer.periodic(const Duration(milliseconds: 66), (_) {
       final frame = AcessoLpBridge.instance.pollFrame();
       if (frame != null && mounted) {
+        // Lê largura e altura direto do cabeçalho BMP (offsets 18 e 22, little-endian)
+        if (frame.length >= 26) {
+          final bd = ByteData.sublistView(frame, 0, 26);
+          final w = bd.getInt32(18, Endian.little);
+          final h = bd.getInt32(22, Endian.little).abs();
+          if (w > 0 && h > 0) {
+            _frameW = w;
+            _frameH = h;
+          }
+        }
         setState(() {
           _currentFrame = frame;
         });
@@ -46,10 +59,34 @@ class _RemoteSessionScreenState extends State<RemoteSessionScreen> {
     );
   }
 
+  /// Converte o toque na tela considerando as tarjas pretas do BoxFit.contain
   void _handlePointer(Offset localPos, Size boxSize, {bool? leftClick}) {
+    setState(() {
+      _localCursorPos = localPos;
+    });
     if (_viewOnly || boxSize.width <= 0 || boxSize.height <= 0) return;
-    final normX = ((localPos.dx / boxSize.width).clamp(0.0, 1.0) * 65535).round();
-    final normY = ((localPos.dy / boxSize.height).clamp(0.0, 1.0) * 65535).round();
+
+    final imgAspect = _frameW / _frameH;
+    final boxAspect = boxSize.width / boxSize.height;
+
+    double renderW, renderH, offsetX, offsetY;
+    if (boxAspect > imgAspect) {
+      renderH = boxSize.height;
+      renderW = renderH * imgAspect;
+      offsetX = (boxSize.width - renderW) / 2.0;
+      offsetY = 0.0;
+    } else {
+      renderW = boxSize.width;
+      renderH = renderW / imgAspect;
+      offsetX = 0.0;
+      offsetY = (boxSize.height - renderH) / 2.0;
+    }
+
+    final relX = ((localPos.dx - offsetX) / renderW).clamp(0.0, 1.0);
+    final relY = ((localPos.dy - offsetY) / renderH).clamp(0.0, 1.0);
+
+    final normX = (relX * 65535).round();
+    final normY = (relY * 65535).round();
     AcessoLpBridge.instance.sendMouseMove(normX, normY, leftClick: leftClick);
   }
 
@@ -68,6 +105,9 @@ class _RemoteSessionScreenState extends State<RemoteSessionScreen> {
                   _handlePointer(d.localPosition, viewSize, leftClick: true);
                   _handlePointer(d.localPosition, viewSize, leftClick: false);
                 },
+                onPanStart: (d) {
+                  _handlePointer(d.localPosition, viewSize);
+                },
                 onPanUpdate: (d) {
                   _handlePointer(d.localPosition, viewSize);
                 },
@@ -76,14 +116,10 @@ class _RemoteSessionScreenState extends State<RemoteSessionScreen> {
                   width: double.infinity,
                   height: double.infinity,
                   child: _currentFrame != null
-                      ? InteractiveViewer(
-                          minScale: 1.0,
-                          maxScale: 4.0,
-                          child: Image.memory(
-                            _currentFrame!,
-                            fit: BoxFit.contain,
-                            gaplessPlayback: true,
-                          ),
+                      ? Image.memory(
+                          _currentFrame!,
+                          fit: BoxFit.contain,
+                          gaplessPlayback: true,
                         )
                       : Center(
                           child: Column(
@@ -109,6 +145,24 @@ class _RemoteSessionScreenState extends State<RemoteSessionScreen> {
               );
             },
           ),
+
+          // Indicador visual do ponteiro no Android/tela de toque
+          if (_localCursorPos != null && _currentFrame != null)
+            Positioned(
+              left: _localCursorPos!.dx - 6,
+              top: _localCursorPos!.dy - 6,
+              child: IgnorePointer(
+                child: Container(
+                  width: 14,
+                  height: 14,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF00B4D8).withOpacity(0.5),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 1.5),
+                  ),
+                ),
+              ),
+            ),
 
           Positioned(
             top: 0,

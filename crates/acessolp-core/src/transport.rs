@@ -1,4 +1,4 @@
-﻿use crate::auth::{start_client_pake, start_host_pake, AuthRequest, AuthResponse};
+use crate::auth::{start_client_pake, start_host_pake, AuthRequest, AuthResponse};
 use quinn::{ClientConfig, Endpoint, ServerConfig};
 use std::future::Future;
 use std::net::SocketAddr;
@@ -130,7 +130,7 @@ async fn authenticate_peer_multi(conn: &quinn::Connection, passwords: &[String])
     }
 }
 
-pub async fn connect_to_peer(peer_addr: SocketAddr, password: &str) -> anyhow::Result<quinn::Connection> {
+pub async fn connect_to_peer(peer_addr: SocketAddr, password: &str) -> anyhow::Result<(Endpoint, quinn::Connection)> {
     set_last_error("");
     let mut crypto = rustls::ClientConfig::builder()
         .dangerous()
@@ -210,7 +210,7 @@ pub async fn connect_to_peer(peer_addr: SocketAddr, password: &str) -> anyhow::R
 
     let final_resp: AuthResponse = bincode::deserialize(&read_frame(&mut recv).await?)?;
     match final_resp {
-        AuthResponse::Approved { .. } => Ok(conn),
+        AuthResponse::Approved { .. } => Ok((endpoint, conn)),
         AuthResponse::Rejected(msg) => {
             let err = format!("Host rejeitou: {}", msg);
             set_last_error(&err);

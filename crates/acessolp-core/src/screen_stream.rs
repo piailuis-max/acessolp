@@ -6,26 +6,23 @@ use std::sync::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{interval, Duration};
 
-/// Monta um arquivo BMP 32-bit BGRA top-down em memória (54 bytes de cabeçalho + pixels)
 pub fn encode_bgra_to_bmp(width: i32, height: i32, bgra: &[u8]) -> Vec<u8> {
     let pixel_bytes = bgra.len() as u32;
     let file_size = 54 + pixel_bytes;
     let mut bmp = Vec::with_capacity(file_size as usize);
 
-    // BITMAPFILEHEADER (14 bytes)
     bmp.extend_from_slice(b"BM");
     bmp.extend_from_slice(&file_size.to_le_bytes());
     bmp.extend_from_slice(&0u16.to_le_bytes());
     bmp.extend_from_slice(&0u16.to_le_bytes());
     bmp.extend_from_slice(&54u32.to_le_bytes());
 
-    // BITMAPINFOHEADER (40 bytes) - altura negativa = top-down (origem no canto superior esquerdo)
     bmp.extend_from_slice(&40u32.to_le_bytes());
     bmp.extend_from_slice(&width.to_le_bytes());
     bmp.extend_from_slice(&(-height).to_le_bytes());
     bmp.extend_from_slice(&1u16.to_le_bytes());
     bmp.extend_from_slice(&32u16.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    bmp.extend_from_slice(&0u32.to_le_bytes());
     bmp.extend_from_slice(&pixel_bytes.to_le_bytes());
     bmp.extend_from_slice(&2835i32.to_le_bytes());
     bmp.extend_from_slice(&2835i32.to_le_bytes());
@@ -36,7 +33,6 @@ pub fn encode_bgra_to_bmp(width: i32, height: i32, bgra: &[u8]) -> Vec<u8> {
     bmp
 }
 
-/// Loop do Host após autenticação: transmite frames de tela e executa comandos remotos
 pub async fn run_host_session_loop(conn: quinn::Connection) -> anyhow::Result<()> {
     let selected_monitor: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
     let view_only = Arc::new(AtomicBool::new(false));
@@ -45,14 +41,30 @@ pub async fn run_host_session_loop(conn: quinn::Connection) -> anyhow::Result<()
     let video_mon = selected_monitor.clone();
     let video_task = tokio::spawn(async move {
         let Ok(mut video_stream) = video_conn.open_uni().await else { return };
-        let mut ticker = interval(Duration::from_millis(66)); // ~15 FPS fluidos
+        let mut ticker = interval(Duration::from_millis(66));
 
         loop {
             ticker.tick().await;
             let mon_idx = *video_mon.lock().unwrap();
 
             #[cfg(windows)]
-            if let Ok((w, h, raw_bgra)) = win_backend::capture_screen_scaled(mon_idx) {
+            let frame_res = win_backend::capture_screen_scaled(mon_idx);
+
+            #[cfg(not(windows))]
+            let frame_res: anyhow::Result<(i32, i32, Vec<u8>)> = {
+                // Frame de keep-alive visual (640x360 azul escuro) enquanto MediaProjection nao e ativado no Android
+                let (w, h) = (640, 360);
+                let mut buf = vec![0u8; (w * h * 4) as usize];
+                for px in buf.chunks_exact_mut(4) {
+                    px[0] = 0x26; // B
+                    px[1] = 0x1B; // G
+                    px[2] = 0x16; // R
+                    px[3] = 0xFF; // A
+                }
+                Ok((w, h, buf))
+            };
+
+            if let Ok((w, h, raw_bgra)) = frame_res {
                 let compressed = lz4_flex::compress_prepend_size(&raw_bgra);
                 let header = VideoFrameHeader {
                     width: w,
@@ -135,10 +147,11 @@ pub mod win_backend {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
         MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
-        MOUSEINPUT, VIRTUAL_KEY,
+        MOUSEINPUT, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        DrawIconEx, GetCursorInfo, GetIconInfo, GetSystemMetrics, CURSORINFO, CURSOR_SHOWING,
+        DI_NORMAL, ICONINFO, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
         SM_YVIRTUALSCREEN,
     };
 
@@ -185,7 +198,32 @@ pub mod win_backend {
         monitors
     }
 
-    /// Captura a tela e redimensiona proporcionalmente (máx. 1280px de largura) para baixa latência
+    /// Desenha o cursor atual do Windows dentro do HDC capturado
+    unsafe fn draw_real_cursor(hdc_mem: HDC, origin_x: i32, origin_y: i32, scale: f32) {
+        let mut ci = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetCursorInfo(&mut ci).is_ok() && (ci.flags.0 & CURSOR_SHOWING.0) != 0 {
+            let mut hotspot_x = 0;
+            let mut hotspot_y = 0;
+            let mut ii = ICONINFO::default();
+            if GetIconInfo(ci.hCursor, &mut ii).is_ok() {
+                hotspot_x = ii.xHotspot as i32;
+                hotspot_y = ii.yHotspot as i32;
+                if !ii.hbmMask.is_invalid() {
+                    let _ = DeleteObject(ii.hbmMask);
+                }
+                if !ii.hbmColor.is_invalid() {
+                    let _ = DeleteObject(ii.hbmColor);
+                }
+            }
+            let draw_x = (((ci.ptScreenPos.x - origin_x - hotspot_x) as f32) * scale).round() as i32;
+            let draw_y = (((ci.ptScreenPos.y - origin_y - hotspot_y) as f32) * scale).round() as i32;
+            let _ = DrawIconEx(hdc_mem, draw_x, draw_y, ci.hCursor, 0, 0, 0, None, DI_NORMAL);
+        }
+    }
+
     pub fn capture_screen_scaled(monitor_index: Option<usize>) -> anyhow::Result<(i32, i32, Vec<u8>)> {
         let _ = sync_input_desktop();
 
@@ -209,8 +247,8 @@ pub mod win_backend {
             anyhow::bail!("Nenhuma tela ativa");
         }
 
+        let scale = if src_w > 1280 { 1280.0 / (src_w as f32) } else { 1.0 };
         let (dst_w, dst_h) = if src_w > 1280 {
-            let scale = 1280.0 / (src_w as f32);
             (1280, ((src_h as f32) * scale).round() as i32)
         } else {
             (src_w, src_h)
@@ -232,6 +270,9 @@ pub mod win_backend {
             } else {
                 let _ = BitBlt(hdc_mem, 0, 0, dst_w, dst_h, hdc_screen, x, y, SRCCOPY);
             }
+
+            // Desenha o ponteiro do mouse visível no frame transmitido
+            draw_real_cursor(hdc_mem, x, y, scale);
 
             let mut bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -267,14 +308,57 @@ pub mod win_backend {
     }
 
     pub fn send_ctrl_alt_del() -> anyhow::Result<()> {
+        let _ = sync_input_desktop();
         unsafe {
-            let lib = LoadLibraryA(PCSTR(b"sas.dll\0".as_ptr()))?;
-            let proc = GetProcAddress(lib, PCSTR(b"SendSAS\0".as_ptr()));
-            if let Some(func) = proc {
-                let send_sas: extern "system" fn(BOOL) = std::mem::transmute(func);
-                send_sas(BOOL(0));
+            // 1. Tenta SendSAS oficial (funciona quando o agente roda como serviço SYSTEM ou política SAS ativa)
+            if let Ok(lib) = LoadLibraryA(PCSTR(b"sas.dll\0".as_ptr())) {
+                if let Some(proc) = GetProcAddress(lib, PCSTR(b"SendSAS\0".as_ptr())) {
+                    let send_sas: extern "system" fn(BOOL) = std::mem::transmute(proc);
+                    send_sas(BOOL(0));
+                }
+                let _ = FreeLibrary(lib);
             }
-            let _ = FreeLibrary(lib);
+
+            // 2. Fallback em modo usuário: Ctrl+Shift+Esc (abre Gerenciador de Tarefas imediatamente)
+            let inputs = [
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT { wVk: VK_CONTROL, ..Default::default() },
+                    },
+                },
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT { wVk: VK_SHIFT, ..Default::default() },
+                    },
+                },
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT { wVk: VK_ESCAPE, ..Default::default() },
+                    },
+                },
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT { wVk: VK_ESCAPE, dwFlags: KEYEVENTF_KEYUP, ..Default::default() },
+                    },
+                },
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT { wVk: VK_SHIFT, dwFlags: KEYEVENTF_KEYUP, ..Default::default() },
+                    },
+                },
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT { wVk: VK_CONTROL, dwFlags: KEYEVENTF_KEYUP, ..Default::default() },
+                    },
+                },
+            ];
+            SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
         }
         Ok(())
     }

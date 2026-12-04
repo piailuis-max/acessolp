@@ -1,4 +1,4 @@
-﻿[Setup]
+[Setup]
 AppId={{8E9B3A12-4F5C-4D89-9A1B-7C6E5D4F3B21}
 AppName=AcessoLP
 AppVersion=0.1.0
@@ -34,3 +34,6 @@ Filename: "{app}\acessolp_app.exe"; Description: "{cm:LaunchProgram,AcessoLP}"; 
 
 [UninstallRun]
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""AcessoLP UDP 45890"""; Flags: runhidden; RunOnceId: "RemoveFirewallRule"
+
+[Registry]
+Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"; ValueType: dword; ValueName: "SoftwareSASGeneration"; ValueData: 1; Flags: uninsdeletevalue
