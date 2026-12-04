@@ -1,4 +1,4 @@
-﻿import 'dart:io';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import '../bridge/acessolp_bridge.dart';
 import 'receive_access_screen.dart';
@@ -35,6 +35,45 @@ class _ComputersScreenState extends State<ComputersScreen> {
     });
   }
 
+  Future<void> _promptPasswordAndConnect(ComputerItem pc) async {
+    if (_passController.text.trim().isNotEmpty) {
+      await _openSession(pc, password: _passController.text.trim());
+      return;
+    }
+
+    final dialogPassController = TextEditingController();
+    final typedPass = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Conectar a ${pc.hostname}'),
+        content: TextField(
+          controller: dialogPassController,
+          obscureText: true,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Senha de Acesso (Temporária ou Acesso Fácil)',
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: (val) => Navigator.pop(ctx, val.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, dialogPassController.text.trim()),
+            child: const Text('Conectar'),
+          ),
+        ],
+      ),
+    );
+
+    if (typedPass != null && typedPass.isNotEmpty) {
+      await _openSession(pc, password: typedPass);
+    }
+  }
+
   Future<void> _openSession(ComputerItem target, {String? password}) async {
     final ok = await AcessoLpBridge.instance.connect(
       id: target.id,
@@ -51,8 +90,16 @@ class _ComputersScreenState extends State<ComputersScreen> {
         ),
       );
     } else if (mounted) {
+      final detail = AcessoLpBridge.instance.getLastError();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('NÃ£o foi possÃ­vel conectar. Verifique o ID/IP e a senha.')),
+        SnackBar(
+          duration: const Duration(seconds: 6),
+          content: Text(
+            detail.isNotEmpty
+                ? 'Falha ao conectar: $detail'
+                : 'Não foi possível conectar. Verifique o ID/IP e a senha.',
+          ),
+        ),
       );
     }
   }
@@ -176,7 +223,7 @@ class _ComputersScreenState extends State<ComputersScreen> {
                                   isOnline: true,
                                   lanIp: targetInput,
                                 ),
-                                password: _passController.text,
+                                password: _passController.text.trim(),
                               );
                             },
                             icon: const Icon(Icons.login),
@@ -198,7 +245,7 @@ class _ComputersScreenState extends State<ComputersScreen> {
                         : _computers.isEmpty
                             ? const Center(
                                 child: Text(
-                                  'Nenhum dispositivo encontrado na rede local.\nAbra o menu lateral (â‰¡) para ver seu ID e receber acesso.',
+                                  'Nenhum dispositivo encontrado na rede local.\nAbra o menu lateral (≡) para ver seu ID e receber acesso.',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(color: Colors.grey),
                                 ),
@@ -215,7 +262,7 @@ class _ComputersScreenState extends State<ComputersScreen> {
                                       return Card(
                                         margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                                         child: ListTile(
-                                          onTap: () => _openSession(pc, password: _passController.text),
+                                          onTap: () => _promptPasswordAndConnect(pc),
                                           leading: Icon(
                                             Icons.desktop_windows,
                                             color: pc.isOnline ? Colors.greenAccent : Colors.grey,
@@ -245,7 +292,7 @@ class _ComputersScreenState extends State<ComputersScreen> {
                                                 ),
                                             ],
                                           ),
-                                          subtitle: Text('ID: ${pc.id}  â€¢  IP: ${pc.lanIp ?? "-"}'),
+                                          subtitle: Text('ID: ${pc.id}  •  IP: ${pc.lanIp ?? "-"}'),
                                           trailing: const Icon(Icons.chevron_right),
                                         ),
                                       );
@@ -260,4 +307,3 @@ class _ComputersScreenState extends State<ComputersScreen> {
     );
   }
 }
-
