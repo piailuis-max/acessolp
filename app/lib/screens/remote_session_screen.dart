@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../bridge/acessolp_bridge.dart';
 import 'file_manager_drawer.dart';
@@ -12,15 +14,43 @@ class RemoteSessionScreen extends StatefulWidget {
 
 class _RemoteSessionScreenState extends State<RemoteSessionScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  Timer? _frameTimer;
+  Uint8List? _currentFrame;
   bool _showTopBar = true;
   bool _viewOnly = false;
   bool _isRecording = false;
-  int? _selectedMonitor; // null = Todos os monitores
+  int? _selectedMonitor;
+
+  @override
+  void initState() {
+    super.initState();
+    _frameTimer = Timer.periodic(const Duration(milliseconds: 66), (_) {
+      final frame = AcessoLpBridge.instance.pollFrame();
+      if (frame != null && mounted) {
+        setState(() {
+          _currentFrame = frame;
+        });
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _frameTimer?.cancel();
+    super.dispose();
+  }
 
   void _notify(String text) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(text), duration: const Duration(seconds: 2)),
     );
+  }
+
+  void _handlePointer(Offset localPos, Size boxSize, {bool? leftClick}) {
+    if (_viewOnly || boxSize.width <= 0 || boxSize.height <= 0) return;
+    final normX = ((localPos.dx / boxSize.width).clamp(0.0, 1.0) * 65535).round();
+    final normY = ((localPos.dy / boxSize.height).clamp(0.0, 1.0) * 65535).round();
+    AcessoLpBridge.instance.sendMouseMove(normX, normY, leftClick: leftClick);
   }
 
   @override
@@ -30,43 +60,56 @@ class _RemoteSessionScreenState extends State<RemoteSessionScreen> {
       endDrawer: const FileManagerDrawer(),
       body: Stack(
         children: [
-          // Área de visualização do stream de vídeo remoto + captura de toque/mouse
-          GestureDetector(
-            onTapDown: (details) {
-              if (_viewOnly) return;
-              final size = MediaQuery.of(context).size;
-              final normX = ((details.localPosition.dx / size.width) * 65535).round();
-              final normY = ((details.localPosition.dy / size.height) * 65535).round();
-              AcessoLpBridge.instance.sendMouseMove(normX, normY, leftClick: true);
-              AcessoLpBridge.instance.sendMouseMove(normX, normY, leftClick: false);
-            },
-            child: Container(
-              color: Colors.black,
-              width: double.infinity,
-              height: double.infinity,
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.connected_tv, size: 64, color: Color(0xFF00B4D8)),
-                    const SizedBox(height: 12),
-                    Text(
-                      'Conectado a ${widget.computer.hostname}',
-                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                    ),
-                    Text(
-                      _viewOnly
-                          ? 'Modo Apenas Visualizar Ativo (Mouse/Teclado bloqueados)'
-                          : 'Túnel P2P Criptografado Ativo',
-                      style: const TextStyle(color: Colors.grey),
-                    ),
-                  ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final viewSize = Size(constraints.maxWidth, constraints.maxHeight);
+              return GestureDetector(
+                onTapDown: (d) {
+                  _handlePointer(d.localPosition, viewSize, leftClick: true);
+                  _handlePointer(d.localPosition, viewSize, leftClick: false);
+                },
+                onPanUpdate: (d) {
+                  _handlePointer(d.localPosition, viewSize);
+                },
+                child: Container(
+                  color: Colors.black,
+                  width: double.infinity,
+                  height: double.infinity,
+                  child: _currentFrame != null
+                      ? InteractiveViewer(
+                          minScale: 1.0,
+                          maxScale: 4.0,
+                          child: Image.memory(
+                            _currentFrame!,
+                            fit: BoxFit.contain,
+                            gaplessPlayback: true,
+                          ),
+                        )
+                      : Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const CircularProgressIndicator(color: Color(0xFF00B4D8)),
+                              const SizedBox(height: 16),
+                              Text(
+                                'Conectado a ${widget.computer.hostname}',
+                                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                _viewOnly
+                                    ? 'Modo Apenas Visualizar Ativo'
+                                    : 'Aguardando primeiro frame de vídeo do host...',
+                                style: const TextStyle(color: Colors.grey),
+                              ),
+                            ],
+                          ),
+                        ),
                 ),
-              ),
-            ),
+              );
+            },
           ),
 
-          // Área sensível no topo para revelar a barra discreta em tela cheia
           Positioned(
             top: 0,
             left: 0,
@@ -81,7 +124,6 @@ class _RemoteSessionScreenState extends State<RemoteSessionScreen> {
             ),
           ),
 
-          // Barra flutuante discreta no topo
           if (_showTopBar)
             Positioned(
               top: 12,
@@ -159,11 +201,6 @@ class _RemoteSessionScreenState extends State<RemoteSessionScreen> {
                             tooltip: 'Gerenciador de Arquivos',
                             icon: const Icon(Icons.folder_open, size: 20),
                             onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
-                          ),
-                          IconButton(
-                            tooltip: 'Atualizar AcessoLP Remoto',
-                            icon: const Icon(Icons.system_update_alt, size: 20),
-                            onPressed: () => _notify('Solicitada atualização remota do agente'),
                           ),
                           const VerticalDivider(),
                           IconButton(

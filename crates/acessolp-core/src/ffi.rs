@@ -1,6 +1,7 @@
-﻿use crate::identity::DeviceIdentity;
+use crate::identity::DeviceIdentity;
 use crate::lan::LanDiscovery;
-use crate::protocol::ControlCommand;
+use crate::protocol::{ControlCommand, VideoFrameHeader};
+use crate::screen_stream::{encode_bgra_to_bmp, run_host_session_loop};
 use crate::transport::{connect_to_peer, run_host_listener, LAST_NET_ERROR};
 use once_cell::sync::Lazy;
 use rand::Rng;
@@ -10,13 +11,16 @@ use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
 use std::os::raw::c_char;
 use std::path::PathBuf;
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
-use tokio::io::AsyncWriteExt;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::Runtime;
 
 static RT: Lazy<Runtime> = Lazy::new(|| Runtime::new().expect("Falha ao criar runtime Tokio"));
 static ACTIVE_CTRL_STREAM: Lazy<Mutex<Option<quinn::SendStream>>> = Lazy::new(|| Mutex::new(None));
-static ACTIVE_HOST_CONN: Lazy<Mutex<Option<quinn::Connection>>> = Lazy::new(|| Mutex::new(None));
+static LATEST_FRAME_BMP: Lazy<Mutex<Option<Vec<u8>>>> = Lazy::new(|| Mutex::new(None));
 static HOST_RUNNING: AtomicBool = AtomicBool::new(false);
 static CONFIG_DIR: Lazy<Mutex<Option<PathBuf>>> = Lazy::new(|| Mutex::new(None));
 static CURRENT_TEMP_PASS: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::new()));
@@ -124,17 +128,17 @@ pub extern "C" fn acessolp_start_host_json(
         let adv_id = device_id.clone();
         let adv_host = hostname.clone();
         RT.spawn(async move {
-            if let Ok(lan) = LanDiscovery::new() {
-                let _ = lan.advertise(&adv_id, &adv_host, port, "0.1.0");
-            }
+            let _lan_keepalive = match LanDiscovery::new() {
+                Ok(lan) => {
+                    let _ = lan.advertise(&adv_id, &adv_host, port, "0.1.0");
+                    Some(lan)
+                }
+                Err(_) => None,
+            };
             let _ = run_host_listener(
                 format!("0.0.0.0:{}", port).parse().unwrap(),
                 Arc::new(get_all_valid_passwords),
-                |conn| async move {
-                    *ACTIVE_HOST_CONN.lock().unwrap() = Some(conn.clone());
-                    let _ = conn.closed().await;
-                    Ok(())
-                },
+                |conn| async move { run_host_session_loop(conn).await },
             )
             .await;
             HOST_RUNNING.store(false, Ordering::SeqCst);
@@ -222,14 +226,45 @@ pub extern "C" fn acessolp_connect(target_ptr: *const c_char, pass_ptr: *const c
     };
 
     let Some(addr) = resolved_addr else {
-        crate::transport::set_last_error(format!("ID/IP '{}' nao encontrado na rede local (clique em atualizar)", target_raw));
+        crate::transport::set_last_error(format!(
+            "ID/IP '{}' nao encontrado na rede local (clique em atualizar)",
+            target_raw
+        ));
         return -2;
     };
+
+    *LATEST_FRAME_BMP.lock().unwrap() = None;
 
     let res = RT.block_on(async move {
         let conn = connect_to_peer(addr, &pass_str).await?;
         let (send, _recv) = conn.open_bi().await?;
         *ACTIVE_CTRL_STREAM.lock().unwrap() = Some(send);
+
+        // Tarefa em segundo plano para receber o stream de vídeo do host e montar BMP
+        let rx_conn = conn.clone();
+        tokio::spawn(async move {
+            if let Ok(mut uni) = rx_conn.accept_uni().await {
+                loop {
+                    let mut hdr_len_buf = [0u8; 2];
+                    if uni.read_exact(&mut hdr_len_buf).await.is_err() { break; }
+                    let hdr_len = u16::from_be_bytes(hdr_len_buf) as usize;
+                    let mut hdr_buf = vec![0u8; hdr_len];
+                    if uni.read_exact(&mut hdr_buf).await.is_err() { break; }
+
+                    let Ok(header) = bincode::deserialize::<VideoFrameHeader>(&hdr_buf) else { break };
+                    if header.payload_len > 16_777_216 { break; }
+
+                    let mut compressed = vec![0u8; header.payload_len as usize];
+                    if uni.read_exact(&mut compressed).await.is_err() { break; }
+
+                    if let Ok(raw_bgra) = lz4_flex::decompress_size_prepended(&compressed) {
+                        let bmp = encode_bgra_to_bmp(header.width, header.height, &raw_bgra);
+                        *LATEST_FRAME_BMP.lock().unwrap() = Some(bmp);
+                    }
+                }
+            }
+        });
+
         Ok::<(), anyhow::Error>(())
     });
 
@@ -244,15 +279,53 @@ pub extern "C" fn acessolp_connect(target_ptr: *const c_char, pass_ptr: *const c
     }
 }
 
+/// Copia o último frame BMP recebido para o buffer do Flutter; retorna bytes copiados (0 se não houver frame novo)
+#[no_mangle]
+pub extern "C" fn acessolp_poll_frame(out_buf: *mut u8, max_len: i32) -> i32 {
+    if out_buf.is_null() || max_len <= 0 {
+        return 0;
+    }
+    let mut guard = LATEST_FRAME_BMP.lock().unwrap();
+    if let Some(frame) = guard.take() {
+        if frame.len() <= max_len as usize {
+            unsafe {
+                std::ptr::copy_nonoverlapping(frame.as_ptr(), out_buf, frame.len());
+            }
+            return frame.len() as i32;
+        }
+    }
+    0
+}
+
 #[no_mangle]
 pub extern "C" fn acessolp_send_cmd_json(cmd_json_ptr: *const c_char) -> i32 {
     if cmd_json_ptr.is_null() { return -1; }
     let raw = unsafe { CStr::from_ptr(cmd_json_ptr).to_string_lossy() };
-    let cmd = match raw.as_ref() {
-        "CAD" => ControlCommand::SendCtrlAltDel,
-        "VIEW_ON" => ControlCommand::SetViewOnly(true),
-        "VIEW_OFF" => ControlCommand::SetViewOnly(false),
-        _ => return -2,
+
+    let cmd = if let Some(rest) = raw.strip_prefix("MOUSE:") {
+        let parts: Vec<&str> = rest.split(':').collect();
+        if parts.len() >= 3 {
+            let x = parts[0].parse::<i32>().unwrap_or(0);
+            let y = parts[1].parse::<i32>().unwrap_or(0);
+            let click = match parts[2] {
+                "1" => Some(true),
+                "0" => Some(false),
+                _ => None,
+            };
+            ControlCommand::MouseMove { norm_x: x, norm_y: y, left_click: click }
+        } else {
+            return -2;
+        }
+    } else if let Some(mon_str) = raw.strip_prefix("MON:") {
+        let idx = if mon_str == "ALL" { None } else { mon_str.parse::<usize>().ok() };
+        ControlCommand::SelectMonitor { index: idx }
+    } else {
+        match raw.as_ref() {
+            "CAD" => ControlCommand::SendCtrlAltDel,
+            "VIEW_ON" => ControlCommand::SetViewOnly(true),
+            "VIEW_OFF" => ControlCommand::SetViewOnly(false),
+            _ => return -2,
+        }
     };
 
     let Ok(bytes) = bincode::serialize(&cmd) else { return -3; };
@@ -279,4 +352,3 @@ pub extern "C" fn acessolp_last_error() -> *mut c_char {
     let err = LAST_NET_ERROR.lock().unwrap().clone();
     CString::new(err).unwrap().into_raw()
 }
-

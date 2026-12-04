@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
 class HostSessionInfo {
@@ -66,6 +67,8 @@ typedef _ScanLanNative = Pointer<Utf8> Function();
 typedef _ScanLanDart = Pointer<Utf8> Function();
 typedef _ConnectNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>);
 typedef _ConnectDart = int Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _PollFrameNative = Int32 Function(Pointer<Uint8>, Int32);
+typedef _PollFrameDart = int Function(Pointer<Uint8>, int);
 typedef _SendCmdNative = Int32 Function(Pointer<Utf8>);
 typedef _SendCmdDart = int Function(Pointer<Utf8>);
 typedef _LastErrorNative = Pointer<Utf8> Function();
@@ -76,6 +79,8 @@ typedef _FreeStrDart = void Function(Pointer<Utf8>);
 class AcessoLpBridge {
   static final AcessoLpBridge instance = AcessoLpBridge._();
   DynamicLibrary? _lib;
+  Pointer<Uint8>? _frameBuffer;
+  static const int _maxFrameBytes = 12 * 1024 * 1024; // 12 MB buffer BMP
 
   AcessoLpBridge._() {
     try {
@@ -83,6 +88,9 @@ class AcessoLpBridge {
         _lib = DynamicLibrary.open('libacessolp_core.so');
       } else if (Platform.isWindows) {
         _lib = DynamicLibrary.open('acessolp_core.dll');
+      }
+      if (_lib != null) {
+        _frameBuffer = calloc<Uint8>(_maxFrameBytes);
       }
     } catch (_) {
       _lib = null;
@@ -101,7 +109,7 @@ class AcessoLpBridge {
   }
 
   String getLastError() {
-    if (_lib == null) return 'Biblioteca nativa nao carregada';
+    if (_lib == null) return 'Biblioteca nativa não carregada';
     final errFn = _lib!.lookupFunction<_LastErrorNative, _LastErrorDart>('acessolp_last_error');
     final freeFn = _lib!.lookupFunction<_FreeStrNative, _FreeStrDart>('acessolp_free_string');
     final p = errFn();
@@ -180,7 +188,7 @@ class AcessoLpBridge {
     String? password,
     bool useAccountKey = false,
   }) async {
-        if (_lib == null) return false;
+    if (_lib == null) return false;
     final connFn = _lib!.lookupFunction<_ConnectNative, _ConnectDart>('acessolp_connect');
     final targetStr = (ip != null && ip.isNotEmpty) ? '$ip:$port' : id;
     final addrPtr = targetStr.toNativeUtf8();
@@ -191,6 +199,14 @@ class AcessoLpBridge {
     return rc == 0;
   }
 
+  Uint8List? pollFrame() {
+    if (_lib == null || _frameBuffer == null) return null;
+    final pollFn = _lib!.lookupFunction<_PollFrameNative, _PollFrameDart>('acessolp_poll_frame');
+    final len = pollFn(_frameBuffer!, _maxFrameBytes);
+    if (len <= 0) return null;
+    return Uint8List.fromList(_frameBuffer!.asTypedList(len));
+  }
+
   void _sendRawCmd(String cmd) {
     if (_lib == null) return;
     final fn = _lib!.lookupFunction<_SendCmdNative, _SendCmdDart>('acessolp_send_cmd_json');
@@ -199,9 +215,13 @@ class AcessoLpBridge {
     calloc.free(ptr);
   }
 
-  void sendMouseMove(int normX, int normY, {bool? leftClick}) {}
+  void sendMouseMove(int normX, int normY, {bool? leftClick}) {
+    final clickCode = leftClick == null ? '-' : (leftClick ? '1' : '0');
+    _sendRawCmd('MOUSE:$normX:$normY:$clickCode');
+  }
+
   void sendCtrlAltDel() => _sendRawCmd('CAD');
-  void selectMonitor(int? index) {}
+  void selectMonitor(int? index) => _sendRawCmd('MON:${index ?? "ALL"}');
   void setViewOnly(bool enabled) => _sendRawCmd(enabled ? 'VIEW_ON' : 'VIEW_OFF');
 
   Future<String> takeScreenshot() async {
@@ -209,4 +229,3 @@ class AcessoLpBridge {
     return "AcessoLP_Captura_$now.png";
   }
 }
-
