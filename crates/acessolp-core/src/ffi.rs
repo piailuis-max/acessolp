@@ -1,15 +1,16 @@
-use crate::identity::DeviceIdentity;
+﻿use crate::identity::DeviceIdentity;
 use crate::lan::LanDiscovery;
 use crate::protocol::ControlCommand;
 use crate::transport::{connect_to_peer, run_host_listener};
 use once_cell::sync::Lazy;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
 use std::os::raw::c_char;
 use std::path::PathBuf;
-use std::sync::{atomic::{AtomicBool, Ordering}, Mutex};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Runtime;
 
@@ -19,6 +20,7 @@ static HOST_RUNNING: AtomicBool = AtomicBool::new(false);
 static CONFIG_DIR: Lazy<Mutex<Option<PathBuf>>> = Lazy::new(|| Mutex::new(None));
 static CURRENT_TEMP_PASS: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::new()));
 static FIXED_EASY_PASS: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
+static KNOWN_PEERS: Lazy<Mutex<HashMap<String, SocketAddr>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Serialize, Deserialize, Default)]
 struct PersistentDeviceConfig {
@@ -71,7 +73,16 @@ fn generate_random_pass() -> String {
         .collect()
 }
 
-/// Inicia o Host usando armazenamento persistente (ID fixo + Senha Padrão salva)
+fn get_all_valid_passwords() -> Vec<String> {
+    let mut list = vec![CURRENT_TEMP_PASS.lock().unwrap().clone()];
+    if let Some(fixed) = FIXED_EASY_PASS.lock().unwrap().clone() {
+        if !fixed.is_empty() {
+            list.push(fixed);
+        }
+    }
+    list
+}
+
 #[no_mangle]
 pub extern "C" fn acessolp_start_host_json(
     hostname_ptr: *const c_char,
@@ -115,15 +126,9 @@ pub extern "C" fn acessolp_start_host_json(
             if let Ok(lan) = LanDiscovery::new() {
                 let _ = lan.advertise(&adv_id, &adv_host, port, "0.1.0");
             }
-            let active_pass = FIXED_EASY_PASS
-                .lock()
-                .unwrap()
-                .clone()
-                .unwrap_or_else(|| CURRENT_TEMP_PASS.lock().unwrap().clone());
-
             let _ = run_host_listener(
                 format!("0.0.0.0:{}", port).parse().unwrap(),
-                active_pass,
+                Arc::new(get_all_valid_passwords),
                 |_conn| async move { Ok(()) },
             )
             .await;
@@ -143,7 +148,6 @@ pub extern "C" fn acessolp_start_host_json(
     CString::new(json).unwrap().into_raw()
 }
 
-/// Atualiza e salva permanentemente em disco a Senha Padrão (Acesso Fácil) ou renova a temporária
 #[no_mangle]
 pub extern "C" fn acessolp_update_passwords(
     fixed_pass_ptr: *const c_char,
@@ -180,8 +184,10 @@ pub extern "C" fn acessolp_scan_lan_json() -> *mut c_char {
         let Ok(lan) = LanDiscovery::new() else { return "[]".to_string() };
         let Ok(mut rx) = lan.browse() else { return "[]".to_string() };
         let mut list = Vec::new();
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1800);
         while let Ok(Some(peer)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+            let sock = SocketAddr::new(peer.ip, peer.port);
+            KNOWN_PEERS.lock().unwrap().insert(peer.device_id.clone(), sock);
             list.push(serde_json::json!({
                 "id": peer.device_id,
                 "hostname": peer.hostname,
@@ -196,11 +202,21 @@ pub extern "C" fn acessolp_scan_lan_json() -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn acessolp_connect(addr_ptr: *const c_char, pass_ptr: *const c_char) -> i32 {
-    if addr_ptr.is_null() || pass_ptr.is_null() { return -1; }
-    let addr_str = unsafe { CStr::from_ptr(addr_ptr).to_string_lossy() };
-    let pass_str = unsafe { CStr::from_ptr(pass_ptr).to_string_lossy() };
-    let Ok(addr): Result<SocketAddr, _> = addr_str.parse() else { return -2; };
+pub extern "C" fn acessolp_connect(target_ptr: *const c_char, pass_ptr: *const c_char) -> i32 {
+    if target_ptr.is_null() || pass_ptr.is_null() { return -1; }
+    let target_raw = unsafe { CStr::from_ptr(target_ptr).to_string_lossy().trim().to_string() };
+    let pass_str = unsafe { CStr::from_ptr(pass_ptr).to_string_lossy().trim().to_string() };
+
+    let resolved_addr: Option<SocketAddr> = if let Ok(sock) = target_raw.parse::<SocketAddr>() {
+        Some(sock)
+    } else if let Ok(ip) = target_raw.parse::<std::net::IpAddr>() {
+        Some(SocketAddr::new(ip, 45890))
+    } else {
+        let host_only = target_raw.split(':').next().unwrap_or(&target_raw);
+        KNOWN_PEERS.lock().unwrap().get(host_only).copied()
+    };
+
+    let Some(addr) = resolved_addr else { return -2; };
 
     let res = RT.block_on(async move {
         let conn = connect_to_peer(addr, &pass_str).await?;
