@@ -4,9 +4,11 @@ use crate::protocol::ControlCommand;
 use crate::transport::{connect_to_peer, run_host_listener};
 use once_cell::sync::Lazy;
 use rand::Rng;
+use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
 use std::os::raw::c_char;
+use std::path::PathBuf;
 use std::sync::{atomic::{AtomicBool, Ordering}, Mutex};
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Runtime;
@@ -14,8 +16,52 @@ use tokio::runtime::Runtime;
 static RT: Lazy<Runtime> = Lazy::new(|| Runtime::new().expect("Falha ao criar runtime Tokio"));
 static ACTIVE_CTRL_STREAM: Lazy<Mutex<Option<quinn::SendStream>>> = Lazy::new(|| Mutex::new(None));
 static HOST_RUNNING: AtomicBool = AtomicBool::new(false);
+static CONFIG_DIR: Lazy<Mutex<Option<PathBuf>>> = Lazy::new(|| Mutex::new(None));
 static CURRENT_TEMP_PASS: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::new()));
 static FIXED_EASY_PASS: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
+
+#[derive(Serialize, Deserialize, Default)]
+struct PersistentDeviceConfig {
+    device_id: String,
+    easy_access_enabled: bool,
+    easy_access_password: String,
+}
+
+fn config_file_path() -> PathBuf {
+    if let Some(dir) = CONFIG_DIR.lock().unwrap().as_ref() {
+        let _ = std::fs::create_dir_all(dir);
+        return dir.join("acessolp_device.json");
+    }
+    let fallback = std::env::temp_dir().join("AcessoLP");
+    let _ = std::fs::create_dir_all(&fallback);
+    fallback.join("acessolp_device.json")
+}
+
+fn load_or_create_config() -> PersistentDeviceConfig {
+    let path = config_file_path();
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Ok(cfg) = serde_json::from_str::<PersistentDeviceConfig>(&raw) {
+            if !cfg.device_id.is_empty() {
+                return cfg;
+            }
+        }
+    }
+    let id = DeviceIdentity::generate().device_id;
+    let cfg = PersistentDeviceConfig {
+        device_id: id,
+        easy_access_enabled: false,
+        easy_access_password: String::new(),
+    };
+    save_config(&cfg);
+    cfg
+}
+
+fn save_config(cfg: &PersistentDeviceConfig) {
+    let path = config_file_path();
+    if let Ok(json) = serde_json::to_string_pretty(cfg) {
+        let _ = std::fs::write(path, json);
+    }
+}
 
 fn generate_random_pass() -> String {
     const CHARSET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -25,18 +71,41 @@ fn generate_random_pass() -> String {
         .collect()
 }
 
+/// Inicia o Host usando armazenamento persistente (ID fixo + Senha Padrão salva)
 #[no_mangle]
-pub extern "C" fn acessolp_start_host_json(hostname_ptr: *const c_char) -> *mut c_char {
+pub extern "C" fn acessolp_start_host_json(
+    hostname_ptr: *const c_char,
+    storage_dir_ptr: *const c_char,
+) -> *mut c_char {
+    if !storage_dir_ptr.is_null() {
+        let dir_str = unsafe { CStr::from_ptr(storage_dir_ptr).to_string_lossy().into_owned() };
+        if !dir_str.is_empty() {
+            *CONFIG_DIR.lock().unwrap() = Some(PathBuf::from(dir_str));
+        }
+    }
+
     let hostname = if hostname_ptr.is_null() {
         "DISPOSITIVO-LP".to_string()
     } else {
         unsafe { CStr::from_ptr(hostname_ptr).to_string_lossy().into_owned() }
     };
 
-    let identity = DeviceIdentity::generate();
-    let device_id = identity.device_id.clone();
-    let temp_pass = generate_random_pass();
-    *CURRENT_TEMP_PASS.lock().unwrap() = temp_pass.clone();
+    let cfg = load_or_create_config();
+    let device_id = cfg.device_id.clone();
+
+    let mut temp_guard = CURRENT_TEMP_PASS.lock().unwrap();
+    if temp_guard.is_empty() {
+        *temp_guard = generate_random_pass();
+    }
+    let temp_pass = temp_guard.clone();
+    drop(temp_guard);
+
+    *FIXED_EASY_PASS.lock().unwrap() = if cfg.easy_access_enabled && !cfg.easy_access_password.is_empty() {
+        Some(cfg.easy_access_password.clone())
+    } else {
+        None
+    };
+
     let port: u16 = 45890;
 
     if !HOST_RUNNING.swap(true, Ordering::SeqCst) {
@@ -46,7 +115,12 @@ pub extern "C" fn acessolp_start_host_json(hostname_ptr: *const c_char) -> *mut 
             if let Ok(lan) = LanDiscovery::new() {
                 let _ = lan.advertise(&adv_id, &adv_host, port, "0.1.0");
             }
-            let active_pass = CURRENT_TEMP_PASS.lock().unwrap().clone();
+            let active_pass = FIXED_EASY_PASS
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| CURRENT_TEMP_PASS.lock().unwrap().clone());
+
             let _ = run_host_listener(
                 format!("0.0.0.0:{}", port).parse().unwrap(),
                 active_pass,
@@ -60,6 +134,8 @@ pub extern "C" fn acessolp_start_host_json(hostname_ptr: *const c_char) -> *mut 
     let json = serde_json::json!({
         "id": device_id,
         "temp_password": temp_pass,
+        "easy_enabled": cfg.easy_access_enabled,
+        "easy_password": cfg.easy_access_password,
         "port": port,
     })
     .to_string();
@@ -67,15 +143,33 @@ pub extern "C" fn acessolp_start_host_json(hostname_ptr: *const c_char) -> *mut 
     CString::new(json).unwrap().into_raw()
 }
 
+/// Atualiza e salva permanentemente em disco a Senha Padrão (Acesso Fácil) ou renova a temporária
 #[no_mangle]
-pub extern "C" fn acessolp_update_passwords(fixed_pass_ptr: *const c_char, renew_temp: i32) -> *mut c_char {
+pub extern "C" fn acessolp_update_passwords(
+    fixed_pass_ptr: *const c_char,
+    easy_enabled: i32,
+    renew_temp: i32,
+) -> *mut c_char {
     if renew_temp != 0 {
         *CURRENT_TEMP_PASS.lock().unwrap() = generate_random_pass();
     }
+
+    let mut cfg = load_or_create_config();
+    cfg.easy_access_enabled = easy_enabled != 0;
+
     if !fixed_pass_ptr.is_null() {
         let fixed = unsafe { CStr::from_ptr(fixed_pass_ptr).to_string_lossy().into_owned() };
-        *FIXED_EASY_PASS.lock().unwrap() = if fixed.trim().is_empty() { None } else { Some(fixed) };
+        cfg.easy_access_password = fixed.trim().to_string();
     }
+
+    *FIXED_EASY_PASS.lock().unwrap() = if cfg.easy_access_enabled && !cfg.easy_access_password.is_empty() {
+        Some(cfg.easy_access_password.clone())
+    } else {
+        None
+    };
+
+    save_config(&cfg);
+
     let temp = CURRENT_TEMP_PASS.lock().unwrap().clone();
     CString::new(temp).unwrap().into_raw()
 }

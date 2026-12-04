@@ -7,11 +7,15 @@ import 'package:ffi/ffi.dart';
 class HostSessionInfo {
   final String id;
   final String tempPassword;
+  final bool easyEnabled;
+  final String easyPassword;
   final int port;
 
   HostSessionInfo({
     required this.id,
     required this.tempPassword,
+    this.easyEnabled = false,
+    this.easyPassword = '',
     required this.port,
   });
 }
@@ -54,10 +58,10 @@ class FileTransferTask {
   });
 }
 
-typedef _StartHostNative = Pointer<Utf8> Function(Pointer<Utf8>);
-typedef _StartHostDart = Pointer<Utf8> Function(Pointer<Utf8>);
-typedef _UpdatePassNative = Pointer<Utf8> Function(Pointer<Utf8>, Int32);
-typedef _UpdatePassDart = Pointer<Utf8> Function(Pointer<Utf8>, int);
+typedef _StartHostNative = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _StartHostDart = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _UpdatePassNative = Pointer<Utf8> Function(Pointer<Utf8>, Int32, Int32);
+typedef _UpdatePassDart = Pointer<Utf8> Function(Pointer<Utf8>, int, int);
 typedef _ScanLanNative = Pointer<Utf8> Function();
 typedef _ScanLanDart = Pointer<Utf8> Function();
 typedef _ConnectNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>);
@@ -83,6 +87,18 @@ class AcessoLpBridge {
     }
   }
 
+  /// Pasta persistente do aplicativo no Android (/data/data/...) ou Windows (%APPDATA%)
+  String _resolveStorageDir() {
+    if (Platform.isAndroid) {
+      return '/data/user/0/com.example.acessolp_app/files';
+    }
+    final appData = Platform.environment['APPDATA'];
+    if (appData != null && appData.isNotEmpty) {
+      return '$appData\\AcessoLP';
+    }
+    return Directory.systemTemp.path;
+  }
+
   HostSessionInfo startHost(String hostname) {
     if (_lib == null) {
       return HostSessionInfo(id: 'OFFLINE-00', tempPassword: '------', port: 45890);
@@ -90,24 +106,32 @@ class AcessoLpBridge {
     final fn = _lib!.lookupFunction<_StartHostNative, _StartHostDart>('acessolp_start_host_json');
     final freeFn = _lib!.lookupFunction<_FreeStrNative, _FreeStrDart>('acessolp_free_string');
     final hostPtr = hostname.toNativeUtf8();
-    final resPtr = fn(hostPtr);
+    final dirPtr = _resolveStorageDir().toNativeUtf8();
+    final resPtr = fn(hostPtr, dirPtr);
     final jsonMap = jsonDecode(resPtr.toDartString()) as Map<String, dynamic>;
     calloc.free(hostPtr);
+    calloc.free(dirPtr);
     freeFn(resPtr);
 
     return HostSessionInfo(
       id: jsonMap['id'] ?? '',
       tempPassword: jsonMap['temp_password'] ?? '',
+      easyEnabled: jsonMap['easy_enabled'] ?? false,
+      easyPassword: jsonMap['easy_password'] ?? '',
       port: jsonMap['port'] ?? 45890,
     );
   }
 
-  String updateHostPasswords({String? fixedEasyPassword, bool renewTemp = false}) {
+  String updateHostPasswords({
+    required String fixedEasyPassword,
+    required bool easyEnabled,
+    bool renewTemp = false,
+  }) {
     if (_lib == null) return '------';
     final fn = _lib!.lookupFunction<_UpdatePassNative, _UpdatePassDart>('acessolp_update_passwords');
     final freeFn = _lib!.lookupFunction<_FreeStrNative, _FreeStrDart>('acessolp_free_string');
-    final fixedPtr = (fixedEasyPassword ?? '').toNativeUtf8();
-    final resPtr = fn(fixedPtr, renewTemp ? 1 : 0);
+    final fixedPtr = fixedEasyPassword.toNativeUtf8();
+    final resPtr = fn(fixedPtr, easyEnabled ? 1 : 0, renewTemp ? 1 : 0);
     final newTemp = resPtr.toDartString();
     calloc.free(fixedPtr);
     freeFn(resPtr);

@@ -12,14 +12,16 @@ class ReceiveAccessScreen extends StatefulWidget {
 
 class _ReceiveAccessScreenState extends State<ReceiveAccessScreen> {
   late String _tempPassword;
-  bool _easyAccessEnabled = false;
-  final _defaultPassController = TextEditingController();
+  late bool _easyAccessEnabled;
+  late TextEditingController _defaultPassController;
   bool _obscureDefault = true;
 
   @override
   void initState() {
     super.initState();
     _tempPassword = widget.hostInfo.tempPassword;
+    _easyAccessEnabled = widget.hostInfo.easyEnabled;
+    _defaultPassController = TextEditingController(text: widget.hostInfo.easyPassword);
   }
 
   void _copy(String label, String value) {
@@ -54,11 +56,11 @@ class _ReceiveAccessScreenState extends State<ReceiveAccessScreen> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'Informe este ID e senha para quem vai acessar este dispositivo.',
+                    'Seu ID é permanente neste dispositivo e não muda ao fechar o app.',
                     style: TextStyle(color: Colors.grey, fontSize: 13),
                   ),
                   const Divider(height: 28),
-                  const Text('Seu ID de Acesso', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                  const Text('Seu ID Fixo de Acesso', style: TextStyle(color: Colors.grey, fontSize: 12)),
                   const SizedBox(height: 4),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -98,7 +100,11 @@ class _ReceiveAccessScreenState extends State<ReceiveAccessScreen> {
                           IconButton.filledTonal(
                             tooltip: 'Gerar nova senha aleatória',
                             onPressed: () {
-                              final renewed = AcessoLpBridge.instance.updateHostPasswords(renewTemp: true);
+                              final renewed = AcessoLpBridge.instance.updateHostPasswords(
+                                fixedEasyPassword: _defaultPassController.text,
+                                easyEnabled: _easyAccessEnabled,
+                                renewTemp: true,
+                              );
                               setState(() => _tempPassword = renewed);
                             },
                             icon: const Icon(Icons.refresh),
@@ -131,15 +137,16 @@ class _ReceiveAccessScreenState extends State<ReceiveAccessScreen> {
                       style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                     ),
                     subtitle: const Text(
-                      'Permite conectar a este dispositivo a qualquer momento usando uma senha fixa.',
+                      'Salva uma senha fixa permanente mesmo fechando o aplicativo.',
                       style: TextStyle(fontSize: 12),
                     ),
                     value: _easyAccessEnabled,
                     onChanged: (val) {
                       setState(() => _easyAccessEnabled = val);
-                      if (!val) {
-                        AcessoLpBridge.instance.updateHostPasswords(fixedEasyPassword: '');
-                      }
+                      AcessoLpBridge.instance.updateHostPasswords(
+                        fixedEasyPassword: _defaultPassController.text,
+                        easyEnabled: val,
+                      );
                     },
                   ),
                   if (_easyAccessEnabled) ...[
@@ -148,7 +155,7 @@ class _ReceiveAccessScreenState extends State<ReceiveAccessScreen> {
                       controller: _defaultPassController,
                       obscureText: _obscureDefault,
                       decoration: InputDecoration(
-                        labelText: 'Criar Senha Padrão',
+                        labelText: 'Senha Padrão Salva',
                         border: const OutlineInputBorder(),
                         suffixIcon: IconButton(
                           icon: Icon(_obscureDefault ? Icons.visibility : Icons.visibility_off),
@@ -162,13 +169,21 @@ class _ReceiveAccessScreenState extends State<ReceiveAccessScreen> {
                       child: FilledButton.icon(
                         onPressed: () {
                           final pass = _defaultPassController.text.trim();
-                          if (pass.length < 4) return;
-                          AcessoLpBridge.instance.updateHostPasswords(fixedEasyPassword: pass);
+                          if (pass.length < 4) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Digite pelo menos 4 caracteres.')),
+                            );
+                            return;
+                          }
+                          AcessoLpBridge.instance.updateHostPasswords(
+                            fixedEasyPassword: pass,
+                            easyEnabled: true,
+                          );
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Senha padrão de Acesso Fácil salva!')),
+                            const SnackBar(content: Text('Senha padrão salva permanentemente!')),
                           );
                         },
-                        icon: const Icon(Icons.lock_outline),
+                        icon: const Icon(Icons.save),
                         label: const Text('Salvar Senha Padrão'),
                       ),
                     ),
