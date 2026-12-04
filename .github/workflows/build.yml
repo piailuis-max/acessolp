@@ -64,12 +64,24 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - name: Configurar NDK pré-instalado e compilar libacessolp_core.so
+      - name: Configurar NDK, permissoes Android e compilar libacessolp_core.so
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export ANDROID_NDK_HOME=$(ls -d $ANDROID_HOME/ndk/* | tail -n 1)
           cd app
           flutter create --platforms=android .
+          python3 -c '
+          p = "android/app/src/main/AndroidManifest.xml"
+          txt = open(p).read()
+          perms = """    <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+              <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+          """
+          if "CHANGE_WIFI_MULTICAST_STATE" not in txt:
+              txt = txt.replace("<application", perms + "    <application", 1)
+              open(p, "w").write(txt)
+          '
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           cd ..
           cargo install cargo-ndk
