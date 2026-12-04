@@ -1,0 +1,10 @@
+[package]
+name = "acessolp-agent"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+acessolp-core = { path = "../acessolp-core" }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+tracing-subscriber = { workspace = true }

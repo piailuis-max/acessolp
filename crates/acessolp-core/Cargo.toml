@@ -1,0 +1,19 @@
+[package]
+name = "acessolp-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+bincode = { workspace = true }
+tracing = { workspace = true }
+quinn = "0.11"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = "0.13"
+mdns-sd = "0.13"
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+spake2 = "0.4"
+rand = "0.8"
+bs58 = "0.5"

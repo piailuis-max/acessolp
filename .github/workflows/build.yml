@@ -1,0 +1,24 @@
+name: Build AcessoLP
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p acessolp-core --release
+      - run: cargo build --workspace --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: acessolp-windows-x64
+          path: |
+            target/release/acessolp-agent.exe
+            target/release/acessolp-client.exe
