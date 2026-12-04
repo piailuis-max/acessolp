@@ -180,9 +180,10 @@ class AcessoLpBridge {
     String? password,
     bool useAccountKey = false,
   }) async {
-    if (_lib == null || ip == null) return false;
+        if (_lib == null) return false;
     final connFn = _lib!.lookupFunction<_ConnectNative, _ConnectDart>('acessolp_connect');
-    final addrPtr = '$ip:$port'.toNativeUtf8();
+    final targetStr = (ip != null && ip.isNotEmpty) ? '$ip:$port' : id;
+    final addrPtr = targetStr.toNativeUtf8();
     final passPtr = (password ?? '').toNativeUtf8();
     final rc = connFn(addrPtr, passPtr);
     calloc.free(addrPtr);
@@ -208,3 +209,4 @@ class AcessoLpBridge {
     return "AcessoLP_Captura_$now.png";
   }
 }
+

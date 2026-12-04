@@ -16,6 +16,7 @@ use tokio::runtime::Runtime;
 
 static RT: Lazy<Runtime> = Lazy::new(|| Runtime::new().expect("Falha ao criar runtime Tokio"));
 static ACTIVE_CTRL_STREAM: Lazy<Mutex<Option<quinn::SendStream>>> = Lazy::new(|| Mutex::new(None));
+static ACTIVE_HOST_CONN: Lazy<Mutex<Option<quinn::Connection>>> = Lazy::new(|| Mutex::new(None));
 static HOST_RUNNING: AtomicBool = AtomicBool::new(false);
 static CONFIG_DIR: Lazy<Mutex<Option<PathBuf>>> = Lazy::new(|| Mutex::new(None));
 static CURRENT_TEMP_PASS: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::new()));
@@ -129,7 +130,11 @@ pub extern "C" fn acessolp_start_host_json(
             let _ = run_host_listener(
                 format!("0.0.0.0:{}", port).parse().unwrap(),
                 Arc::new(get_all_valid_passwords),
-                |_conn| async move { Ok(()) },
+                |conn| async move {
+                    *ACTIVE_HOST_CONN.lock().unwrap() = Some(conn.clone());
+                    let _ = conn.closed().await;
+                    Ok(())
+                },
             )
             .await;
             HOST_RUNNING.store(false, Ordering::SeqCst);
@@ -216,7 +221,10 @@ pub extern "C" fn acessolp_connect(target_ptr: *const c_char, pass_ptr: *const c
         KNOWN_PEERS.lock().unwrap().get(host_only).copied()
     };
 
-    let Some(addr) = resolved_addr else { return -2; };
+    let Some(addr) = resolved_addr else {
+        crate::transport::set_last_error(format!("ID/IP '{}' nao encontrado na rede local (clique em atualizar)", target_raw));
+        return -2;
+    };
 
     let res = RT.block_on(async move {
         let conn = connect_to_peer(addr, &pass_str).await?;
@@ -225,7 +233,15 @@ pub extern "C" fn acessolp_connect(target_ptr: *const c_char, pass_ptr: *const c
         Ok::<(), anyhow::Error>(())
     });
 
-    if res.is_ok() { 0 } else { -3 }
+    match res {
+        Ok(()) => 0,
+        Err(e) => {
+            if LAST_NET_ERROR.lock().unwrap().is_empty() {
+                crate::transport::set_last_error(format!("Erro sessao: {}", e));
+            }
+            -3
+        }
+    }
 }
 
 #[no_mangle]
@@ -263,3 +279,4 @@ pub extern "C" fn acessolp_last_error() -> *mut c_char {
     let err = LAST_NET_ERROR.lock().unwrap().clone();
     CString::new(err).unwrap().into_raw()
 }
+

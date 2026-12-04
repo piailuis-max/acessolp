@@ -1,4 +1,4 @@
-import 'dart:io';
+﻿import 'dart:io';
 import 'package:flutter/material.dart';
 import '../bridge/acessolp_bridge.dart';
 import 'receive_access_screen.dart';
@@ -52,7 +52,7 @@ class _ComputersScreenState extends State<ComputersScreen> {
       );
     } else if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Não foi possível conectar. Verifique o ID/IP e a senha.')),
+        const SnackBar(content: Text('NÃ£o foi possÃ­vel conectar. Verifique o ID/IP e a senha.')),
       );
     }
   }
@@ -198,7 +198,7 @@ class _ComputersScreenState extends State<ComputersScreen> {
                         : _computers.isEmpty
                             ? const Center(
                                 child: Text(
-                                  'Nenhum dispositivo encontrado na rede local.\nAbra o menu lateral (≡) para ver seu ID e receber acesso.',
+                                  'Nenhum dispositivo encontrado na rede local.\nAbra o menu lateral (â‰¡) para ver seu ID e receber acesso.',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(color: Colors.grey),
                                 ),
@@ -245,7 +245,7 @@ class _ComputersScreenState extends State<ComputersScreen> {
                                                 ),
                                             ],
                                           ),
-                                          subtitle: Text('ID: ${pc.id}  •  IP: ${pc.lanIp ?? "-"}'),
+                                          subtitle: Text('ID: ${pc.id}  â€¢  IP: ${pc.lanIp ?? "-"}'),
                                           trailing: const Icon(Icons.chevron_right),
                                         ),
                                       );
@@ -260,3 +260,4 @@ class _ComputersScreenState extends State<ComputersScreen> {
     );
   }
 }
+
