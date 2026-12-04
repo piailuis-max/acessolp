@@ -1,8 +1,7 @@
 #[cfg(windows)]
 pub mod win_desktop {
-    use std::ffi::c_void;
     use windows::core::PCSTR;
-    use windows::Win32::Foundation::{BOOL, CloseHandle};
+    use windows::Win32::Foundation::{BOOL, FreeLibrary};
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
     use windows::Win32::System::StationsAndDesktops::{
         CloseDesktop, OpenInputDesktop, SetThreadDesktop, DESKTOP_ACCESS_FLAGS, HDESK,
@@ -14,7 +13,6 @@ pub mod win_desktop {
     };
     use windows::Win32::UI::WindowsAndMessaging::DESKTOP_SWITCHDESKTOP;
 
-    /// Sincroniza a thread atual com o desktop ativo (Default, Winlogon ou UAC)
     pub fn sync_input_desktop() -> anyhow::Result<()> {
         unsafe {
             let flags = DESKTOP_ACCESS_FLAGS(DESKTOP_SWITCHDESKTOP.0 | 0x01FF);
@@ -28,21 +26,19 @@ pub mod win_desktop {
         Ok(())
     }
 
-    /// Envia Ctrl+Alt+Del nativo do Windows (requer execução como Serviço LocalSystem)
     pub fn send_ctrl_alt_del() -> anyhow::Result<()> {
         unsafe {
             let lib = LoadLibraryA(PCSTR(b"sas.dll\0".as_ptr()))?;
             let proc = GetProcAddress(lib, PCSTR(b"SendSAS\0".as_ptr()));
             if let Some(func) = proc {
                 let send_sas: extern "system" fn(BOOL) = std::mem::transmute(func);
-                send_sas(BOOL(0)); // FALSE = chamado a partir de serviço
+                send_sas(BOOL(0));
             }
-            let _ = CloseHandle(lib);
+            let _ = FreeLibrary(lib);
         }
         Ok(())
     }
 
-    /// Move o mouse em coordenadas normalizadas (0..65535) cobrindo todos os monitores
     pub fn inject_mouse_move(norm_x: i32, norm_y: i32, left_click: Option<bool>) {
         let _ = sync_input_desktop();
         let mut flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
@@ -67,7 +63,6 @@ pub mod win_desktop {
         }
     }
 
-    /// Injeta tecla no desktop ativo (funciona inclusive na tela de senha)
     pub fn inject_key(vk: u16, key_up: bool) {
         let _ = sync_input_desktop();
         let input = INPUT {
